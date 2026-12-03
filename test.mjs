@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const artifact = process.env.W22_TEST_ARTIFACT || fileURLToPath(new URL('./dist/w22ndc-mcp.mjs', import.meta.url));
+async function localFolder(t) {
+  const dir = await mkdtemp(join(tmpdir(),'w22ndc-test-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  return dir;
+}
+async function client(t, server, dir, credentials) {
+  const args = [artifact,'--server',server,'--session-dir',dir];
+  if (credentials) args.push('--credentials',credentials);
+  const mcp = new Client({name:'w22ndc-verification',version:'1'});
+  await mcp.connect(new StdioClientTransport({command:process.execPath,args}));
+  t.after(() => mcp.close());
+  return mcp;
+}
+const call = (mcp,name,args={}) => mcp.callTool({name,arguments:args});
+async function ok(mcp,name,args) {
+  const result = await call(mcp,name,args);
+  assert.ok(!result.isError, name + ': ' + JSON.stringify(result.content));
+  return result.structuredContent;
+}
+
+test('discovery, credential isolation and errors through a real stdio client',async t => {
+  const dir = await localFolder(t);
+  const id = 'a4d3283a-91be-468e-8e43-de16097da78b';
+  const secret = 'fixture-token';
+  const paths = [];
+  const server = createServer((req,res) => {
+    paths.push(req.url);
+    res.setHeader('content-type','application/json');
+    if (req.url === '/api/v1/create_game') {
+      res.writeHead(201); return res.end(JSON.stringify({gameId:id,token:secret}));
+    }
+    if (req.headers.authorization !== 'Bearer ' + secret) { res.writeHead(401); return res.end('{}'); }
+    if (req.url.endsWith('/orders')) { res.writeHead(409); return res.end('{"error":"NO_LINK"}'); }
+    res.end('{"units":[],"state":{"phase":"RUNNING"}}');
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const first = await client(t,origin,dir);
+  const tools = (await first.listTools()).tools;
+  assert.equal(tools.length,10);
+  assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
+  const created = await ok(first,'create_game',{mission:'recon'});
+  assert.deepEqual(created,{gameId:id,persisted:true});
+  const fresh = await client(t,origin,dir);
+  assert.ok((await ok(fresh,'connect_game',{gameId:id})).state);
+  const order = await call(first,'send_order',{gameId:id,unitId:'scout',order:{type:'GO',target:{x:12,y:14}}});
+  assert.equal(order.structuredContent.error,'NO_LINK');
+  assert.equal(order.structuredContent.status,409);
+  assert.ok(!JSON.stringify(order).includes(secret));
+  const before = paths.length;
+  assert.ok((await call(first,'get_game',{gameId:'../wrong'})).isError);
+  assert.ok((await call(first,'send_order',{gameId:id,unitId:'scout',order:{type:'INSPECT'}})).isError);
+  assert.equal(paths.length,before);
+  const other = await localFolder(t);
+  const file = join(other,'player.json');
+  const imported = await client(t,origin,other,file);
+  await writeFile(file,JSON.stringify({server:'http://elsewhere',gameId:id,token:secret}));
+  assert.equal((await call(imported,'connect_game',{gameId:id})).structuredContent.error,'CREDENTIALS_MISSING');
+  assert.equal(paths.length,before);
+  await writeFile(file,'\uFEFF' + JSON.stringify({server:origin,gameId:id,token:secret}));
+  assert.deepEqual((await ok(imported,'get_game',{gameId:id})).units,[]);
+});
+
+test('released artifact against an isolated W22NDC game', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const server = process.env.W22_TEST_SERVER;
+  const dir = await localFolder(t);
+  const mcp = await client(t,server,dir);
+  const session = async mission => (await ok(mcp,'create_game',{mission})).gameId;
+  const recon = await session('recon');
+  const game = await ok(mcp,'get_game',{gameId:recon});
+  assert.ok(game.units.some(unit => unit.present && unit.locator));
+  const {x,y} = game.state.drone.position;
+  const {orderId} = await ok(mcp,'send_order',{gameId:recon,unitId:'scout',order:{type:'GO',target:{x:x+2,y}}});
+  let outcome;
+  for (let n=0;n<50;n++) {
+    outcome = (await ok(mcp,'get_game',{gameId:recon})).state.drone.lastOutcome;
+    if (outcome?.orderId === orderId) break;
+    await new Promise(resolve => setTimeout(resolve,150));
+  }
+  assert.equal(outcome?.orderId,orderId);
+  assert.equal(outcome.outcome,'ARRIVED');
+  assert.ok(Array.isArray((await ok(mcp,'scan_locator',{gameId:recon,unitId:'scout'})).objects));
+  const assembly = await session('assembly');
+  assert.ok((await ok(mcp,'workshop_action',{gameId:assembly,action:{type:'DEPLOY_COLLECTOR'}})).orderId);
+  const chase = await session('wave-speedlink');
+  const drone = {gameId:chase,unitId:'pursuer'};
+  const direct = await ok(mcp,'scan_locator',drone);
+  const scan = await ok(mcp,'scan_locator',{...drone,transport:'ws'});
+  const wall = direct.objects.find(o => o.kind === 'WALL');
+  if (wall) {
+    const same = scan.objects.find(o => o.id === wall.id);
+    assert.ok(same && Math.abs(same.position.x - wall.position.x) <= .01);
+  }
+  const snapshot = await ok(mcp,'speedlink_snapshot',drone);
+  assert.ok(snapshot.groups.length);
+  const pos = (await ok(mcp,'get_game',{gameId:chase})).state.pursuer;
+  assert.ok((await ok(mcp,'send_order',{...drone,transport:'ws',order:{type:'GO',target:{x:pos.x+2,y:pos.y}}})).orderId);
+  assert.ok((await ok(mcp,'cancel_orders',{...drone,transport:'ws'})).cancelled);
+  const moved = await ok(mcp,'speedlink_move',{...drone,x:30,y:0,durationMs:250});
+  assert.ok(moved.sentSeq >= 2 && moved.released);
+  assert.ok((await ok(mcp,'send_order',{...drone,order:{type:'GO',target:pos}})).orderId);
+
+  const foreign = await (await fetch(server+'/api/v1/create_game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'campaign',campaign:{mission:'recon'}})})).json();
+  const otherDir = await localFolder(t);
+  const file = join(otherDir,'existing.json');
+  await writeFile(file, JSON.stringify({server,...foreign}), {mode:0o600});
+  const other = await client(t,server,otherDir,file);
+  assert.equal((await ok(other,'connect_game',{gameId:foreign.gameId})).campaign.mission,'recon');
+});

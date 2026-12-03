@@ -1,0 +1,32 @@
+name: Verify MCP
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.15.0'
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Test the anonymous release download
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/player"
+          cd "$RUNNER_TEMP/player"
+          base="https://github.com/Degtiv/w22ndc-mcp/releases/download/$RELEASE_TAG"
+          curl -fsSLO "$base/w22ndc-mcp.mjs"
+          curl -fsSLO "$base/SHA256SUMS"
+          sha256sum --check SHA256SUMS
+          node w22ndc-mcp.mjs --list-tools | jq -e '.tools | length == 10'
+          W22_TEST_ARTIFACT="$PWD/w22ndc-mcp.mjs" node --test "$GITHUB_WORKSPACE/test.mjs"

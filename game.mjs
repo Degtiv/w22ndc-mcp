@@ -1,0 +1,88 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+export class GameError extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export function serverOrigin(input) {
+  const url = new URL(input);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+    throw new Error('Expected the HTTP(S) origin of the game server, such as http://127.0.0.1:18080');
+  }
+  return url.origin;
+}
+
+export class GameClient {
+  constructor(origin, directory, credentials) {
+    this.origin = serverOrigin(origin);
+    this.folder = join(directory, createHash('sha256').update(this.origin).digest('hex'));
+    this.credentials = credentials;
+    this.sessions = new Map();
+  }
+
+  async token(id) {
+    if (this.sessions.has(id)) return this.sessions.get(id);
+    for (const file of [this.credentials, join(this.folder, id + '.json')].filter(Boolean)) {
+      let data;
+      try { data = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')); }
+      catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw new GameError('CREDENTIALS_FILE', 'Проверьте доступ и формат JSON файла с полномочиями.');
+      }
+      if (data?.server === this.origin && data.gameId === id && typeof data.token === 'string' && data.token.length) return data.token;
+    }
+    throw new GameError('CREDENTIALS_MISSING', 'Передайте путь к файлу игрока через --credentials. Проверьте server и gameId.');
+  }
+
+  async request(path, method = 'GET', body, token, signal) {
+    const headers = { Accept: 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const timeout = AbortSignal.timeout(8000);
+    try {
+      const result = await fetch(this.origin + '/api/v1/' + path, {
+        method, headers, body: JSON.stringify(body), redirect: 'error',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      });
+      if (result.status === 204) return {};
+      if (!result.ok) {
+        const detail = await result.json().catch(() => null);
+        const code = /^[A-Z_]{1,48}$/.test(detail?.error || '') ? detail.error : 'HTTP_' + result.status;
+        throw new GameError(code, 'Игровой сервер вернул HTTP ' + result.status + '.', result.status);
+      }
+      return await result.json();
+    } catch (error) {
+      if (error instanceof GameError) throw error;
+      throw new GameError('GAME_UNAVAILABLE', method === 'GET' ? 'Проверьте адрес и доступность игры.' :
+        'Ответ игры не получен. Перед повтором проверьте состояние: запрос мог выполниться.');
+    }
+  }
+
+  async create(mission, signal) {
+    const { gameId, token } = await this.request('create_game', 'POST', {mode:'campaign', campaign:{mission}}, undefined, signal);
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(gameId) || typeof token !== 'string' || !token) {
+      throw new GameError('GAME_RESPONSE', 'Ответ создания игры не содержит действительной пары gameId и token.');
+    }
+    this.sessions.set(gameId, token);
+    const temporary = join(this.folder, randomUUID() + '.tmp');
+    try {
+      await mkdir(this.folder, { recursive:true, mode:0o700 });
+      await writeFile(temporary, JSON.stringify({server:this.origin, gameId, token}), {mode:0o600, flag:'wx'});
+      await rename(temporary, join(this.folder, gameId + '.json'));
+      return {gameId, persisted:true};
+    } catch {
+      await rm(temporary, {force:true}).catch(() => {});
+      return {gameId, persisted:false, warning:'Полномочия доступны до завершения этого процесса. Проверьте права на каталог сессий.'};
+    }
+  }
+
+  async player(id, path, method, body, signal) {
+    return this.request('games/' + id + path, method, body, await this.token(id), signal);
+  }
+}
