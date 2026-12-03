@@ -49,7 +49,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,10);
+  assert.equal(tools.length,18);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -118,4 +118,53 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   await writeFile(file, JSON.stringify({server,...foreign}), {mode:0o600});
   const other = await client(t,server,otherDir,file);
   assert.equal((await ok(other,'connect_game',{gameId:foreign.gameId})).campaign.mission,'recon');
+  assert.ok(Array.isArray((await ok(mcp,'public_rooms')).rooms));
+  assert.equal((await call(mcp,'next_mission',{gameId:recon})).structuredContent.error,'MISSION_NOT_SUCCEEDED');
+  await ok(other,'disconnect_center',{gameId:foreign.gameId});
+  assert.equal((await ok(other,'get_game',{gameId:foreign.gameId})).state.phase,'FAILED');
+});
+
+test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const server = process.env.W22_TEST_SERVER;
+  const dir = await localFolder(t);
+  const mcp = await client(t,server,dir);
+  const {gameId} = await ok(mcp,'create_game',{mission:'camera-training'});
+  const view = async () => (await ok(mcp,'get_game',{gameId})).state;
+  async function fly(target) {
+    const {orderId} = await ok(mcp,'send_order',{gameId,unitId:'relay',order:{type:'GO',target}});
+    for (let i=0;i<100;i++) {
+      const state = await view();
+      if (state.lastOutcome?.orderId === orderId) {
+        assert.equal(state.lastOutcome.outcome,'ARRIVED');
+        return state;
+      }
+      await new Promise(resolve => setTimeout(resolve,100));
+    }
+    assert.fail('No flight outcome');
+  }
+  let state = await fly({...((await view()).relay),z:10});
+  for (let step=0;step<3 && !state.visibleTarget;step++) state = await fly({x:state.relay.x+12,y:state.relay.y});
+  assert.ok(state.visibleTarget);
+  const target = state.visibleTarget;
+  const x = target.position.x - state.relay.x, y = target.position.y - state.relay.y;
+  await ok(mcp,'camera_aim',{gameId,yawDegrees:Math.atan2(y,x)*180/Math.PI,
+    pitchDegrees:Math.atan2(target.altitudeMeters-state.altitudeMeters,Math.hypot(x,y))*180/Math.PI});
+  const photo = await call(mcp,'camera_photo',{gameId});
+  assert.ok(!photo.isError,JSON.stringify(photo.structuredContent));
+  assert.ok(Number.isSafeInteger(photo.structuredContent.tick));
+  assert.equal(photo.content.find(item => item.type === 'image').mimeType,'image/jpeg');
+  const stopped = call(mcp,'camera_video',{gameId,durationMs:10000});
+  for (let attempt=0;attempt<30 && !(await view()).camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
+  assert.equal((await ok(mcp,'camera_video_stop',{gameId})).stopping,true);
+  assert.equal((await stopped).structuredContent.reason,'stopped');
+  for (let attempt=0;attempt<30 && (await view()).camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
+  const stream = await call(mcp,'camera_video',{gameId,durationMs:8000});
+  assert.ok(!stream.isError,JSON.stringify(stream.structuredContent));
+  assert.ok(stream.structuredContent.frames > 1);
+  assert.ok(stream.content.some(item => item.type === 'image'));
+  assert.equal((await view()).phase,'SUCCEEDED');
+  const [next, same] = await Promise.all([ok(mcp,'next_mission',{gameId}),ok(mcp,'next_mission',{gameId})]);
+  assert.equal(next.mission,'recovery');
+  assert.deepEqual(same,next);
+  assert.equal((await ok(mcp,'get_game',{gameId:next.gameId})).campaign.mission,'recovery');
 });

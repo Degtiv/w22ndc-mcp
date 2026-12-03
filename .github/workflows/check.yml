@@ -28,5 +28,5 @@ jobs:
           curl -fsSLO "$base/w22ndc-mcp.mjs"
           curl -fsSLO "$base/SHA256SUMS"
           sha256sum --check SHA256SUMS
-          node w22ndc-mcp.mjs --list-tools | jq -e '.tools | length == 10'
+          node w22ndc-mcp.mjs --list-tools | jq -e '.tools | length == 18'
           W22_TEST_ARTIFACT="$PWD/w22ndc-mcp.mjs" node --test "$GITHUB_WORKSPACE/test.mjs"

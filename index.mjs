@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { GameClient, GameError } from './game.mjs';
+import { CameraVideo } from './camera.mjs';
 import { wave } from './speedlink.mjs';
 import pkg from './package.json' with {type:'json'};
 
@@ -28,12 +29,15 @@ if (values['list-tools']) {
   process.exit(0);
 }
 const game = new GameClient(values.server, resolve(values['session-dir']), values.credentials && resolve(values.credentials));
+const video = new CameraVideo(game);
+const transitions = new Map();
 const mcp = new McpServer({name:pkg.name, version:pkg.version}, {
   instructions:'Управление игровой симуляцией W22NDC. Сначала прочитайте units и видимую телеметрию игрока. Сопоставляйте принятый orderId с фактическим результатом. https://w22ndc.sknt.ru/mcp/'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
 const unit = z.string().min(1).max(64).describe('Точное значение units[].id для присутствующего дрона.');
-const mission = z.enum(['recon','assembly','training-range','wave-speedlink','part-condition','camera-training','recovery']);
+const missions = ['recon','assembly','training-range','wave-speedlink','part-condition','camera-training','recovery'];
+const mission = z.enum(missions);
 const channel = z.enum(['http','ws']).default('http').describe('ws требует работающий WaveSpeedlink у адресата.');
 const drone = {gameId:id, unitId:unit};
 const pile = z.number().int().positive();
@@ -50,8 +54,10 @@ const order = z.discriminatedUnion('type', [
 function register(name, description, fields, run, readOnly = false) {
   mcp.registerTool(name, {description, inputSchema:z.strictObject(fields), annotations:{readOnlyHint:readOnly}}, async (args, {signal}) => {
     try {
-      const value = await run(args, signal);
-      return {structuredContent:value, content:[{type:'text', text:JSON.stringify(value)}]};
+      const {jpeg, ...value} = await run(args, signal);
+      const content = [{type:'text', text:JSON.stringify(value)}];
+      if (jpeg) content.push({type:'image', mimeType:'image/jpeg', data:jpeg.toString('base64')});
+      return {structuredContent:value, content};
     } catch (error) {
       const known = error instanceof GameError;
       const value = {error:known ? error.code : 'ADAPTER_ERROR', message:known ? error.message : 'Не удалось обработать ответ игры.'};
@@ -62,10 +68,30 @@ function register(name, description, fields, run, readOnly = false) {
 }
 const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
+register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать отдельную учебную игру. Сохраняет полномочия локально и возвращает gameId и persisted.',{mission}, ({mission},s) => game.create(mission,s));
 const view = ({gameId},s) => game.player(gameId,'','GET',undefined,s);
 register('connect_game','Проверить полномочия из локального файла игрока или сохранённой сессии. Возвращает текущие units и state.',{gameId:id}, view, true);
 register('get_game','Свежая телеметрия игрока, доступные дроны и приказы. Применяется и после перезапуска адаптера.',{gameId:id}, view, true);
+register('next_mission','После победы открывает следующую миссию. Повтор для той же игры возвращает созданную сессию в рамках этого процесса.',{gameId:id}, ({gameId},signal) => {
+  if (transitions.has(gameId)) return transitions.get(gameId);
+  const pending = (async () => {
+    const data = await view({gameId},signal);
+    if (data.mode !== 'campaign' || data.state?.phase !== 'SUCCEEDED') {
+      throw new GameError('MISSION_NOT_SUCCEEDED','Переход доступен после подтверждённой победы.');
+    }
+    const index = missions.indexOf(data.campaign?.mission);
+    if (index < 0) throw new GameError('UNKNOWN_MISSION','Сценарий отсутствует в порядке кампании адаптера.');
+    const next = missions[index + 1];
+    if (!next) return {completed:true};
+    return {...await game.create(next, signal), mission:next};
+  })().catch(error => {
+    transitions.delete(gameId);
+    throw error;
+  });
+  transitions.set(gameId,pending);
+  return pending;
+});
 register('scan_locator','Получить tick и текущие видимые объекты в метрах. Снимок может изменить прогресс миссии.',{...drone, transport:channel},
   (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,route(a.unitId,'/locator/scan'),'POST',undefined,s));
 register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId.',{...drone, transport:channel, order},
@@ -85,4 +111,23 @@ const axis = z.number().int().min(-100).max(100);
 register('speedlink_move','Передавать вектор движения по WaveSpeedlink с частотой 20 Гц заданное время, отправить нулевой ввод и освободить канал.',{
   ...drone, x:axis, y:axis, climb:axis.default(0), durationMs:z.number().int().min(50).max(2000)
 }, (a,s) => wave(game,'move',a,s));
+register('speedlink_fire','Отправить непосредственное действие учебного выстрела на «Полигоне». Требует свободный канал боевого дрона с WaveSpeedlink.',drone,
+  (a,s) => wave(game,'fire',a,s));
+register('camera_aim','Повернуть камеры «Связного». Абсолютные мировые углы в градусах. Положительный pitch поднимает взгляд.',{
+  gameId:id, yawDegrees:z.number().min(-180).max(180), pitchDegrees:z.number().min(-80).max(80)
+}, async ({gameId,...angles},s) => {
+  await game.player(gameId,'/camera/aim','POST',angles,s);
+  return {aimed:true,...angles};
+});
+register('camera_photo','Получить JPEG с камеры «Связного» и игровой тик снимка.',{gameId:id},
+  ({gameId},s) => game.player(gameId,'/camera/photo','POST',undefined,s,'image/jpeg'));
+register('camera_video','Открыть трансляцию «Связного» на заданное время после первого кадра. Возвращает число кадров, тики и последний JPEG.',{
+  gameId:id, durationMs:z.number().int().min(250).max(20000).default(7000)
+}, ({gameId,durationMs},s) => video.record(gameId,durationMs,s));
+register('camera_video_stop','Остановить трансляцию, открытую этим процессом адаптера.',{gameId:id}, async ({gameId}) => video.stop(gameId));
+register('disconnect_center','Имитировать потерю связи с главным центром и завершить учебную игру с FAILED. Вызывается по явной команде игрока.',{gameId:id},
+  async ({gameId},s) => {
+    await game.player(gameId,'/center/link','DELETE',undefined,s);
+    return {disconnected:true};
+  });
 await mcp.connect(new StdioServerTransport());

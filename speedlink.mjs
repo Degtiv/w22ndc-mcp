@@ -56,6 +56,7 @@ export async function wave(game, operation, input, signal) {
       if (operation === 'cancel') send([33, 2, unitId]);
       if (operation === 'snapshot') send([3, 2, unitId, 0, input.mask, 1]);
       if (operation === 'move') send([3, 2, unitId, 1, 1, 20]);
+      if (operation === 'fire') send([3, 2, unitId, 1, 1, 1]);
     }
     function startMove() {
       const move = () => send([16, stream, ++sequence, input.x, input.y, input.climb]);
@@ -80,9 +81,11 @@ export async function wave(game, operation, input, signal) {
         if (code === 2 && id === 1) return request();
         if (code === 68 && id === 2 && operation === 'scan') return finish(resolve, scanResult(...args));
         if (code === 34 && id === 2) return finish(resolve, operation === 'cancel' ? {cancelled:true} : {orderId:args[0]});
+        if (code === 34 && id === 3 && operation === 'fire') send([6, 4, stream]);
         if (code === 4 && id === 2) {
           stream = args[0];
           if (operation === 'move') startMove();
+          if (operation === 'fire') send([17, 3, stream, 1, []]);
         }
         if (stream !== undefined && id === stream && code === 64) {
           const [revision,tick,seq,groups] = args;
@@ -93,6 +96,7 @@ export async function wave(game, operation, input, signal) {
         if (code === 96 && args[0] === 1 && args[1] === stream) return fail('NO_LINK');
         if (code === 96 && args[0] === 4 && args[2]?.[0] !== 1) return fail('MISSION_ENDED');
         if (code === 7 && id === 3) finish(resolve, {sentSeq:sequence, appliedSeq, released:true});
+        if (code === 7 && id === 4 && operation === 'fire') finish(resolve, {accepted:true, released:true});
       } catch { fail('WS_FRAME'); }
     });
     signal?.addEventListener('abort', abort, {once:true});

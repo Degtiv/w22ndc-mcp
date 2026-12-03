@@ -40,8 +40,8 @@ export class GameClient {
     throw new GameError('CREDENTIALS_MISSING', 'Передайте путь к файлу игрока через --credentials. Проверьте server и gameId.');
   }
 
-  async request(path, method = 'GET', body, token, signal) {
-    const headers = { Accept: 'application/json' };
+  async request(path, method = 'GET', body, token, signal, accept = 'application/json') {
+    const headers = { Accept: accept };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const timeout = AbortSignal.timeout(8000);
@@ -55,6 +55,10 @@ export class GameClient {
         const detail = await result.json().catch(() => null);
         const code = /^[A-Z_]{1,48}$/.test(detail?.error || '') ? detail.error : 'HTTP_' + result.status;
         throw new GameError(code, 'Игровой сервер вернул HTTP ' + result.status + '.', result.status);
+      }
+      if (accept === 'image/jpeg') {
+        const tick = result.headers.get('x-game-tick');
+        return {tick:tick === null ? null : Number(tick), jpeg:Buffer.from(await result.arrayBuffer())};
       }
       return await result.json();
     } catch (error) {
@@ -82,7 +86,7 @@ export class GameClient {
     }
   }
 
-  async player(id, path, method, body, signal) {
-    return this.request('games/' + id + path, method, body, await this.token(id), signal);
+  async player(id, path, method, body, signal, accept) {
+    return this.request('games/' + id + path, method, body, await this.token(id), signal, accept);
   }
 }
