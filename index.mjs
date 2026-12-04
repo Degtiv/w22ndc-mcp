@@ -48,7 +48,8 @@ const order = z.discriminatedUnion('type', [
   z.strictObject({type:z.literal('TURN'), headingRadians:z.number()}),
   z.strictObject({type:z.literal('FACE_PILE'), pileId:pile.optional()}),
   ...['INSPECT','TAKE'].map(type => z.strictObject({type:z.literal(type), pileId:pile})),
-  ...['PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','FIRE'].map(type => z.strictObject({type:z.literal(type)})),
+  ...['PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD'].map(type => z.strictObject({type:z.literal(type)})),
+  z.strictObject({type:z.literal('FIRE'), targetUnitId:unit.optional()}),
   z.strictObject({type:z.literal('REPAIR'), targetUnitId:unit, partIds:partIds.max(2)})
 ]);
 function register(name, description, fields, run, readOnly = false) {
@@ -70,6 +71,10 @@ const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать отдельную учебную игру. Сохраняет полномочия локально и возвращает gameId и persisted.',{mission}, ({mission},s) => game.create(mission,s));
+register('create_match','Создать матч «Поиск артефакта» на двоих и занять синюю команду. Возвращает ID комнаты и сохраняет токен локально.',
+  {publicRoom:z.boolean().default(true)},({publicRoom},s)=>game.createMatch(publicRoom,s));
+register('join_match','Занять красную команду в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
+  {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
 const view = ({gameId},s) => game.player(gameId,'/session','GET',undefined,s);
 register('connect_game','Проверить полномочия сохранённой сессии и получить её фазу и задачи.',{gameId:id}, view, true);
 register('get_game','Получить фазу и цели сессии. Обзор и связь запрашиваются через локаторы.',{gameId:id}, view, true);
@@ -103,7 +108,11 @@ register('get_order_outcome','Прочитать сохранённый итог
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
 register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId.',{...drone, transport:channel, order},
-  (a,s) => a.transport === 'ws' ? wave(game,'order',a,s) : game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s));
+  (a,s) => {
+    if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
+    if (a.order.type === 'FIRE' && a.order.targetUnitId) throw new GameError('HTTP_REQUIRED','В PvP адресный выстрел передаётся по HTTP.');
+    return wave(game,'order',a,s);
+  });
 register('cancel_orders','Отменить активный и ожидающие приказы указанного дрона.',{...drone, transport:channel}, async (a,s) => {
   if (a.transport === 'ws') return wave(game,'cancel',a,s);
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
@@ -133,7 +142,7 @@ register('camera_video','Открыть трансляцию «Связного�
   gameId:id, durationMs:z.number().int().min(250).max(20000).default(7000)
 }, ({gameId,durationMs},s) => video.record(gameId,durationMs,s));
 register('camera_video_stop','Остановить трансляцию, открытую этим процессом адаптера.',{gameId:id}, async ({gameId}) => video.stop(gameId));
-register('disconnect_center','Имитировать потерю связи с главным центром и завершить учебную игру с FAILED. Вызывается по явной команде игрока.',{gameId:id},
+register('disconnect_center','Завершить учебную игру, закрыть ожидающую комнату PvP или сдаться в начатом матче. Вызывается по явной команде игрока.',{gameId:id},
   async ({gameId},s) => {
     await game.player(gameId,'/center/link','DELETE',undefined,s);
     return {disconnected:true};

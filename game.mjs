@@ -24,6 +24,7 @@ export class GameClient {
     this.folder = join(directory, createHash('sha256').update(this.origin).digest('hex'));
     this.credentials = credentials;
     this.sessions = new Map();
+    this.joinRequests = new Map();
   }
 
   async token(id) {
@@ -70,7 +71,21 @@ export class GameClient {
   }
 
   async create(mission, signal) {
-    const { gameId, token } = await this.request('games', 'POST', {mode:'campaign', campaign:{mission}}, undefined, signal);
+    return this.save(await this.request('games', 'POST', {mode:'campaign', campaign:{mission}}, undefined, signal));
+  }
+
+  async createMatch(publicRoom, signal) {
+    return this.save(await this.request('games','POST',{mode:'pvp',publicRoom},undefined,signal));
+  }
+
+  async joinMatch(gameId, signal) {
+    try { await this.token(gameId); throw new GameError('ALREADY_JOINED','Для этой игры уже сохранён токен участника. Вызовите connect_game.'); }
+    catch (error) { if (error.code !== 'CREDENTIALS_MISSING') throw error; }
+    if (!this.joinRequests.has(gameId)) this.joinRequests.set(gameId,randomUUID());
+    return this.save(await this.request(`games/${gameId}/join`,'POST',{requestId:this.joinRequests.get(gameId)},undefined,signal));
+  }
+
+  async save({gameId,token,team}) {
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(gameId) || typeof token !== 'string' || !token) {
       throw new GameError('GAME_RESPONSE', 'Ответ создания игры не содержит действительной пары gameId и token.');
     }
@@ -80,10 +95,10 @@ export class GameClient {
       await mkdir(this.folder, { recursive:true, mode:0o700 });
       await writeFile(temporary, JSON.stringify({server:this.origin, gameId, token}), {mode:0o600, flag:'wx'});
       await rename(temporary, join(this.folder, gameId + '.json'));
-      return {gameId, persisted:true};
+      return {gameId, persisted:true, ...(team ? {team} : {})};
     } catch {
       await rm(temporary, {force:true}).catch(() => {});
-      return {gameId, persisted:false, warning:'Полномочия доступны до завершения этого процесса. Проверьте права на каталог сессий.'};
+      return {gameId, persisted:false, ...(team ? {team} : {}), warning:'Полномочия доступны до завершения этого процесса. Проверьте права на каталог сессий.'};
     }
   }
 

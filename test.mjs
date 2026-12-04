@@ -49,7 +49,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,21);
+  assert.equal(tools.length,23);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -124,6 +124,23 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   assert.equal((await call(mcp,'next_mission',{gameId:recon})).structuredContent.error,'MISSION_NOT_SUCCEEDED');
   await ok(other,'disconnect_center',{gameId:foreign.gameId});
   assert.equal((await ok(other,'get_game',{gameId:foreign.gameId})).phase,'FAILED');
+});
+
+test('create and join an artifact match with separate team credentials', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const server = process.env.W22_TEST_SERVER;
+  const blue = await client(t,server,await localFolder(t));
+  const red = await client(t,server,await localFolder(t));
+  const {gameId,team} = await ok(blue,'create_match',{publicRoom:true});
+  assert.equal(team,'BLUE');
+  assert.equal((await ok(blue,'get_game',{gameId})).phase,'WAITING');
+  assert.ok((await ok(red,'public_rooms',{})).rooms.some(room=>room.id === gameId));
+  assert.equal((await ok(red,'join_match',{gameId})).team,'RED');
+  assert.equal((await ok(blue,'get_game',{gameId})).phase,'RUNNING');
+  const snapshot = await ok(red,'scan_locator',{gameId,unitId:'red-scout'});
+  assert.ok(snapshot.arena?.units.length && snapshot.arena.units.every(unit=>unit.id.startsWith('red-')));
+  assert.ok((await call(red,'send_order',{gameId,unitId:'blue-scout',order:{type:'GO',target:{x:18,y:15}}})).isError);
+  await ok(red,'disconnect_center',{gameId});
+  assert.equal((await ok(blue,'get_game',{gameId})).winner,'BLUE');
 });
 
 test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_SERVER}, async t => {
