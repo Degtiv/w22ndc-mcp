@@ -95,11 +95,11 @@ register('next_mission','После победы открывает следую
   return pending;
 });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
-register('scan_locator','Прочитать текущее состояние локатора, видимые объекты и маршруты связи. Координаты в метрах.',drone,
+register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. Координаты в метрах.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
 register('report_locator','Передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
   (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,locatorPath(a.unitId)+'/report','POST',undefined,s));
-register('get_order_outcome','Прочитать сохранённый итог приказа по номеру. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
+register('get_order_outcome','Прочитать сохранённый итог приказа по номеру и pileId, если приказ создал или изменил кучу. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
 register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId.',{...drone, transport:channel, order},
