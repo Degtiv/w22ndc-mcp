@@ -10,7 +10,7 @@ export class CameraVideo {
     const token = await this.game.token(gameId);
     if (this.active.has(gameId)) throw new GameError('VIDEO_ACTIVE', 'Сначала остановите текущую трансляцию.');
     if (signal?.aborted) throw new GameError('CANCELLED', 'Трансляция отменена.');
-    const url = new URL('/api/v1/games/' + gameId + '/camera/video', this.game.origin);
+    const url = new URL('/api/v2/camera/video', this.game.origin);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
@@ -34,7 +34,7 @@ export class CameraVideo {
       this.active.set(gameId,stop);
       signal?.addEventListener('abort',abort,{once:true});
       wait = setTimeout(() => stop('startup_timeout'),8000);
-      socket.addEventListener('open',() => socket.send(token));
+      socket.addEventListener('open',() => socket.send(JSON.stringify([gameId,token])));
       socket.addEventListener('message',({data}) => {
         if (requested || !(data instanceof ArrayBuffer) || data.byteLength <= 10) return;
         const bytes = Buffer.from(data);

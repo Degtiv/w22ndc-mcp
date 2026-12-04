@@ -29,10 +29,10 @@ function scanResult(tick, rows) {
 export async function wave(game, operation, input, signal) {
   const {gameId, unitId} = input;
   const token = await game.token(gameId);
-  const url = new URL('/api/v1/games/' + gameId + '/speedlink', game.origin);
+  const url = new URL('/api/v2/speedlink', game.origin);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, 'w22ndc.v2.text');
+    const socket = new WebSocket(url, 'w22ndc.v3.text');
     let stream, interval, stop, sequence = 0, appliedSeq = 0, done = false;
     const timeout = setTimeout(() => fail('WS_TIMEOUT'), 8000 + (input.durationMs ?? 0));
     const abort = () => fail('CANCELLED');
@@ -71,7 +71,7 @@ export async function wave(game, operation, input, signal) {
     socket.addEventListener('error', () => fail('WS_CONNECTION'));
     socket.addEventListener('close', () => fail('WS_CLOSED'));
     socket.addEventListener('open', () => {
-      if (!done) send([1, 1, token, randomUUID()]);
+      if (!done) send([1, 1, token, randomUUID(), gameId]);
     });
     socket.addEventListener('message', event => {
       if (done) return;

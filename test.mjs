@@ -37,24 +37,24 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const server = createServer((req,res) => {
     paths.push(req.url);
     res.setHeader('content-type','application/json');
-    if (req.url === '/api/v1/create_game') {
+    if (req.url === '/api/v2/games') {
       res.writeHead(201); return res.end(JSON.stringify({gameId:id,token:secret}));
     }
-    if (req.headers.authorization !== 'Bearer ' + secret) { res.writeHead(401); return res.end('{}'); }
+    if (req.headers.authorization !== 'Bearer ' + secret || req.headers['x-game-id'] !== id) { res.writeHead(401); return res.end('{}'); }
     if (req.url.endsWith('/orders')) { res.writeHead(409); return res.end('{"error":"NO_LINK"}'); }
-    res.end('{"units":[],"state":{"phase":"RUNNING"}}');
+    res.end('{"mode":"campaign","phase":"RUNNING","objectives":[{"id":"recon","phase":"RUNNING"}]}');
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,18);
+  assert.equal(tools.length,21);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
   const fresh = await client(t,origin,dir);
-  assert.ok((await ok(fresh,'connect_game',{gameId:id})).state);
+  assert.equal((await ok(fresh,'connect_game',{gameId:id})).phase,'RUNNING');
   const order = await call(first,'send_order',{gameId:id,unitId:'scout',order:{type:'GO',target:{x:12,y:14}}});
   assert.equal(order.structuredContent.error,'NO_LINK');
   assert.equal(order.structuredContent.status,409);
@@ -70,7 +70,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   assert.equal((await call(imported,'connect_game',{gameId:id})).structuredContent.error,'CREDENTIALS_MISSING');
   assert.equal(paths.length,before);
   await writeFile(file,'\uFEFF' + JSON.stringify({server:origin,gameId:id,token:secret}));
-  assert.deepEqual((await ok(imported,'get_game',{gameId:id})).units,[]);
+  assert.equal((await ok(imported,'get_game',{gameId:id})).phase,'RUNNING');
 });
 
 test('released artifact against an isolated W22NDC game', {skip:!process.env.W22_TEST_SERVER}, async t => {
@@ -80,13 +80,15 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   const session = async mission => (await ok(mcp,'create_game',{mission})).gameId;
   const recon = await session('recon');
   const game = await ok(mcp,'get_game',{gameId:recon});
-  assert.ok(game.units.some(unit => unit.present && unit.locator));
-  const {x,y} = game.state.drone.position;
+  assert.equal(game.phase,'RUNNING');
+  assert.ok(!('state' in game) && !('units' in game));
+  assert.deepEqual((await ok(mcp,'list_locators',{gameId:recon})).locators,['scout']);
+  const {x,y} = (await ok(mcp,'scan_locator',{gameId:recon,unitId:'scout'})).locator.position;
   const {orderId} = await ok(mcp,'send_order',{gameId:recon,unitId:'scout',order:{type:'GO',target:{x:x+2,y}}});
   let outcome;
   for (let n=0;n<50;n++) {
-    outcome = (await ok(mcp,'get_game',{gameId:recon})).state.drone.lastOutcome;
-    if (outcome?.orderId === orderId) break;
+    const result = await call(mcp,'get_order_outcome',{gameId:recon,orderId});
+    if (!result.isError) { outcome = result.structuredContent; break; }
     await new Promise(resolve => setTimeout(resolve,150));
   }
   assert.equal(outcome?.orderId,orderId);
@@ -97,7 +99,7 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   const chase = await session('wave-speedlink');
   const drone = {gameId:chase,unitId:'pursuer'};
   const direct = await ok(mcp,'scan_locator',drone);
-  const scan = await ok(mcp,'scan_locator',{...drone,transport:'ws'});
+  const scan = await ok(mcp,'report_locator',{...drone,transport:'ws'});
   const wall = direct.objects.find(o => o.kind === 'WALL');
   if (wall) {
     const same = scan.objects.find(o => o.id === wall.id);
@@ -105,23 +107,23 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   }
   const snapshot = await ok(mcp,'speedlink_snapshot',drone);
   assert.ok(snapshot.groups.length);
-  const pos = (await ok(mcp,'get_game',{gameId:chase})).state.pursuer;
+  const pos = (await ok(mcp,'scan_locator',drone)).locator.position;
   assert.ok((await ok(mcp,'send_order',{...drone,transport:'ws',order:{type:'GO',target:{x:pos.x+2,y:pos.y}}})).orderId);
   assert.ok((await ok(mcp,'cancel_orders',{...drone,transport:'ws'})).cancelled);
   const moved = await ok(mcp,'speedlink_move',{...drone,x:30,y:0,durationMs:250});
   assert.ok(moved.sentSeq >= 2 && moved.released);
   assert.ok((await ok(mcp,'send_order',{...drone,order:{type:'GO',target:pos}})).orderId);
 
-  const foreign = await (await fetch(server+'/api/v1/create_game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'campaign',campaign:{mission:'recon'}})})).json();
+  const foreign = await (await fetch(server+'/api/v2/games',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'campaign',campaign:{mission:'recon'}})})).json();
   const otherDir = await localFolder(t);
   const file = join(otherDir,'existing.json');
   await writeFile(file, JSON.stringify({server,...foreign}), {mode:0o600});
   const other = await client(t,server,otherDir,file);
-  assert.equal((await ok(other,'connect_game',{gameId:foreign.gameId})).campaign.mission,'recon');
+  assert.equal((await ok(other,'connect_game',{gameId:foreign.gameId})).objectives[0].id,'recon');
   assert.ok(Array.isArray((await ok(mcp,'public_rooms')).rooms));
   assert.equal((await call(mcp,'next_mission',{gameId:recon})).structuredContent.error,'MISSION_NOT_SUCCEEDED');
   await ok(other,'disconnect_center',{gameId:foreign.gameId});
-  assert.equal((await ok(other,'get_game',{gameId:foreign.gameId})).state.phase,'FAILED');
+  assert.equal((await ok(other,'get_game',{gameId:foreign.gameId})).phase,'FAILED');
 });
 
 test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_SERVER}, async t => {
@@ -129,42 +131,43 @@ test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_S
   const dir = await localFolder(t);
   const mcp = await client(t,server,dir);
   const {gameId} = await ok(mcp,'create_game',{mission:'camera-training'});
-  const view = async () => (await ok(mcp,'get_game',{gameId})).state;
+  const view = () => ok(mcp,'scan_locator',{gameId,unitId:'relay'});
   async function fly(target) {
     const {orderId} = await ok(mcp,'send_order',{gameId,unitId:'relay',order:{type:'GO',target}});
     for (let i=0;i<100;i++) {
-      const state = await view();
-      if (state.lastOutcome?.orderId === orderId) {
-        assert.equal(state.lastOutcome.outcome,'ARRIVED');
-        return state;
+      const result = await call(mcp,'get_order_outcome',{gameId,orderId});
+      if (!result.isError) {
+        assert.equal(result.structuredContent.outcome,'ARRIVED');
+        return view();
       }
       await new Promise(resolve => setTimeout(resolve,100));
     }
     assert.fail('No flight outcome');
   }
-  let state = await fly({...((await view()).relay),z:10});
-  for (let step=0;step<3 && !state.visibleTarget;step++) state = await fly({x:state.relay.x+12,y:state.relay.y});
-  assert.ok(state.visibleTarget);
-  const target = state.visibleTarget;
-  const x = target.position.x - state.relay.x, y = target.position.y - state.relay.y;
+  const targetIn = state => state.objects.find(item=>item.kind==='TARGET');
+  let state = await fly({...((await view()).locator.position),z:10});
+  for (let step=0;step<3 && !targetIn(state);step++) state = await fly({x:state.locator.position.x+12,y:state.locator.position.y});
+  const target = targetIn(state);
+  assert.ok(target);
+  const x = target.position.x - state.locator.position.x, y = target.position.y - state.locator.position.y;
   await ok(mcp,'camera_aim',{gameId,yawDegrees:Math.atan2(y,x)*180/Math.PI,
-    pitchDegrees:Math.atan2(target.altitudeMeters-state.altitudeMeters,Math.hypot(x,y))*180/Math.PI});
+    pitchDegrees:Math.atan2(target.altitudeMeters-state.locator.altitudeMeters,Math.hypot(x,y))*180/Math.PI});
   const photo = await call(mcp,'camera_photo',{gameId});
   assert.ok(!photo.isError,JSON.stringify(photo.structuredContent));
   assert.ok(Number.isSafeInteger(photo.structuredContent.tick));
   assert.equal(photo.content.find(item => item.type === 'image').mimeType,'image/jpeg');
   const stopped = call(mcp,'camera_video',{gameId,durationMs:10000});
-  for (let attempt=0;attempt<30 && !(await view()).camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
+  for (let attempt=0;attempt<30 && !(await view()).locator.camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
   assert.equal((await ok(mcp,'camera_video_stop',{gameId})).stopping,true);
   assert.equal((await stopped).structuredContent.reason,'stopped');
-  for (let attempt=0;attempt<30 && (await view()).camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
+  for (let attempt=0;attempt<30 && (await view()).locator.camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
   const stream = await call(mcp,'camera_video',{gameId,durationMs:8000});
   assert.ok(!stream.isError,JSON.stringify(stream.structuredContent));
   assert.ok(stream.structuredContent.frames > 1);
   assert.ok(stream.content.some(item => item.type === 'image'));
-  assert.equal((await view()).phase,'SUCCEEDED');
+  assert.equal((await ok(mcp,'get_game',{gameId})).phase,'SUCCEEDED');
   const [next, same] = await Promise.all([ok(mcp,'next_mission',{gameId}),ok(mcp,'next_mission',{gameId})]);
   assert.equal(next.mission,'recovery');
   assert.deepEqual(same,next);
-  assert.equal((await ok(mcp,'get_game',{gameId:next.gameId})).campaign.mission,'recovery');
+  assert.equal((await ok(mcp,'get_game',{gameId:next.gameId})).objectives[0].id,'recovery');
 });

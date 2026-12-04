@@ -40,13 +40,14 @@ export class GameClient {
     throw new GameError('CREDENTIALS_MISSING', 'Передайте путь к файлу игрока через --credentials. Проверьте server и gameId.');
   }
 
-  async request(path, method = 'GET', body, token, signal, accept = 'application/json') {
+  async request(path, method = 'GET', body, token, signal, accept = 'application/json', gameId) {
     const headers = { Accept: accept };
     if (token) headers.Authorization = 'Bearer ' + token;
+    if (gameId) headers['X-Game-Id'] = gameId;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const timeout = AbortSignal.timeout(8000);
     try {
-      const result = await fetch(this.origin + '/api/v1/' + path, {
+      const result = await fetch(this.origin + '/api/v2/' + path, {
         method, headers, body: JSON.stringify(body), redirect: 'error',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout
       });
@@ -69,7 +70,7 @@ export class GameClient {
   }
 
   async create(mission, signal) {
-    const { gameId, token } = await this.request('create_game', 'POST', {mode:'campaign', campaign:{mission}}, undefined, signal);
+    const { gameId, token } = await this.request('games', 'POST', {mode:'campaign', campaign:{mission}}, undefined, signal);
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(gameId) || typeof token !== 'string' || !token) {
       throw new GameError('GAME_RESPONSE', 'Ответ создания игры не содержит действительной пары gameId и token.');
     }
@@ -87,6 +88,6 @@ export class GameClient {
   }
 
   async player(id, path, method, body, signal, accept) {
-    return this.request('games/' + id + path, method, body, await this.token(id), signal, accept);
+    return this.request(path.slice(1), method, body, await this.token(id), signal, accept, id);
   }
 }

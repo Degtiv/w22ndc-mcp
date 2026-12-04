@@ -32,10 +32,10 @@ const game = new GameClient(values.server, resolve(values['session-dir']), value
 const video = new CameraVideo(game);
 const transitions = new Map();
 const mcp = new McpServer({name:pkg.name, version:pkg.version}, {
-  instructions:'Управление игровой симуляцией W22NDC. Сначала прочитайте units и видимую телеметрию игрока. Сопоставляйте принятый orderId с фактическим результатом. https://w22ndc.sknt.ru/mcp/'
+  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом.'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
-const unit = z.string().min(1).max(64).describe('Точное значение units[].id для присутствующего дрона.');
+const unit = z.string().min(1).max(64).describe('Адрес локатора из list_locators или идентификатор дрона из наблюдения локатора.');
 const missions = ['recon','assembly','training-range','wave-speedlink','part-condition','camera-training','recovery'];
 const mission = z.enum(missions);
 const channel = z.enum(['http','ws']).default('http').describe('ws требует работающий WaveSpeedlink у адресата.');
@@ -70,17 +70,19 @@ const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать отдельную учебную игру. Сохраняет полномочия локально и возвращает gameId и persisted.',{mission}, ({mission},s) => game.create(mission,s));
-const view = ({gameId},s) => game.player(gameId,'','GET',undefined,s);
-register('connect_game','Проверить полномочия из локального файла игрока или сохранённой сессии. Возвращает текущие units и state.',{gameId:id}, view, true);
-register('get_game','Свежая телеметрия игрока, доступные дроны и приказы. Применяется и после перезапуска адаптера.',{gameId:id}, view, true);
+const view = ({gameId},s) => game.player(gameId,'/session','GET',undefined,s);
+register('connect_game','Проверить полномочия сохранённой сессии и получить её фазу и задачи.',{gameId:id}, view, true);
+register('get_game','Получить фазу и цели сессии. Обзор и связь запрашиваются через локаторы.',{gameId:id}, view, true);
+register('list_locators','Получить адреса работающих локаторов в радиусе главной базы.',{gameId:id},
+  ({gameId},s) => game.player(gameId,'/locators','GET',undefined,s), true);
 register('next_mission','После победы открывает следующую миссию. Повтор для той же игры возвращает созданную сессию в рамках этого процесса.',{gameId:id}, ({gameId},signal) => {
   if (transitions.has(gameId)) return transitions.get(gameId);
   const pending = (async () => {
     const data = await view({gameId},signal);
-    if (data.mode !== 'campaign' || data.state?.phase !== 'SUCCEEDED') {
+    if (data.mode !== 'campaign' || data.phase !== 'SUCCEEDED') {
       throw new GameError('MISSION_NOT_SUCCEEDED','Переход доступен после подтверждённой победы.');
     }
-    const index = missions.indexOf(data.campaign?.mission);
+    const index = missions.indexOf(data.objectives?.[0]?.id);
     if (index < 0) throw new GameError('UNKNOWN_MISSION','Сценарий отсутствует в порядке кампании адаптера.');
     const next = missions[index + 1];
     if (!next) return {completed:true};
@@ -92,8 +94,14 @@ register('next_mission','После победы открывает следую
   transitions.set(gameId,pending);
   return pending;
 });
-register('scan_locator','Получить tick и текущие видимые объекты в метрах. Снимок может изменить прогресс миссии.',{...drone, transport:channel},
-  (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,route(a.unitId,'/locator/scan'),'POST',undefined,s));
+const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
+register('scan_locator','Прочитать текущее состояние локатора, видимые объекты и маршруты связи. Координаты в метрах.',drone,
+  ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
+register('report_locator','Передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
+  (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,locatorPath(a.unitId)+'/report','POST',undefined,s));
+register('get_order_outcome','Прочитать сохранённый итог приказа по номеру. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
+  gameId:id, orderId:z.number().int().positive()
+}, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
 register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId.',{...drone, transport:channel, order},
   (a,s) => a.transport === 'ws' ? wave(game,'order',a,s) : game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s));
 register('cancel_orders','Отменить активный и ожидающие приказы указанного дрона.',{...drone, transport:channel}, async (a,s) => {
