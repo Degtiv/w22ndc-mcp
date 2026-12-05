@@ -23,6 +23,14 @@ async function client(t, server, dir, credentials) {
   return mcp;
 }
 const call = (mcp,name,args={}) => mcp.callTool({name,arguments:args});
+function checkInvitation(result, server, code, role) {
+  const {invitation} = result.structuredContent;
+  assert.deepEqual(invitation, {code, role, server, ...(server === 'https://w22ndc.sknt.ru' ?
+    {url:server + '/join/#' + code} : {})});
+  assert.equal(result.structuredContent.token, undefined);
+  const png = Buffer.from(result.content.find(item => item.mimeType === 'image/png').data, 'base64');
+  assert.equal(png.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
+}
 async function ok(mcp,name,args) {
   const result = await call(mcp,name,args);
   assert.ok(!result.isError, name + ': ' + JSON.stringify(result.content));
@@ -130,7 +138,10 @@ test('create and join an artifact match with separate team credentials', {skip:!
   const server = process.env.W22_TEST_SERVER;
   const blue = await client(t,server,await localFolder(t));
   const red = await client(t,server,await localFolder(t));
-  const {gameId,team,roomCode} = await ok(blue,'create_match',{publicRoom:true});
+  const created = await call(blue,'create_match',{publicRoom:true});
+  assert.ok(!created.isError);
+  const {gameId,team,roomCode} = created.structuredContent;
+  checkInvitation(created, server, roomCode, 'PLAYER');
   assert.equal(team,'BLUE');
   assert.equal((await ok(blue,'get_game',{gameId})).phase,'WAITING');
   assert.deepEqual((await ok(blue,'list_slots',{gameId})).slots,[{id:'BLUE',occupied:true},{id:'RED',occupied:false}]);
@@ -148,7 +159,10 @@ test('campaign player transfers the only seat and keeps the map', {skip:!process
   const server = process.env.W22_TEST_SERVER;
   const host = await client(t,server,await localFolder(t));
   const pilot = await client(t,server,await localFolder(t));
-  const {gameId,roomCode,observationCode} = await ok(host,'create_game',{mission:'recon'});
+  const created = await call(host,'create_game',{mission:'recon'});
+  assert.ok(!created.isError);
+  const {gameId,roomCode,observationCode} = created.structuredContent;
+  checkInvitation(created, server, observationCode, 'OBSERVER');
   assert.equal((await call(pilot,'join_room',{roomCode})).structuredContent.status,409);
   const observer = await client(t,server,await localFolder(t));
   assert.equal((await ok(observer,'join_room',{roomCode:observationCode})).role,'OBSERVER');

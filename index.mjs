@@ -4,13 +4,15 @@ import { parseArgs } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import QRCode from 'qrcode';
 import { GameClient, GameError } from './game.mjs';
 import { CameraVideo } from './camera.mjs';
 import { wave } from './speedlink.mjs';
 import pkg from './package.json' with {type:'json'};
 
+const publicOrigin = 'https://w22ndc.sknt.ru';
 const {values} = parseArgs({options:{
-  server:{type:'string', default:'http://127.0.0.1:18080'},
+  server:{type:'string', default:publicOrigin},
   'session-dir':{type:'string', default:join(homedir(), '.w22ndc', 'sessions')},
   credentials:{type:'string'}, version:{type:'boolean'}, help:{type:'boolean'}, 'list-tools':{type:'boolean'}
 }});
@@ -31,7 +33,7 @@ if (values['list-tools']) {
 const game = new GameClient(values.server, resolve(values['session-dir']), values.credentials && resolve(values.credentials));
 const video = new CameraVideo(game);
 const mcp = new McpServer({name:pkg.name, version:pkg.version}, {
-  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом.'
+  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты сразу покажите человеку invitation.code для веб-клиента и приложите возвращённое PNG-изображение QR для Android. Укажите роль из invitation.role; для отдельного сервера сообщите invitation.server.'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
 const unit = z.string().min(1).max(64).describe('Адрес локатора из list_locators или идентификатор дрона из наблюдения локатора.');
@@ -54,8 +56,9 @@ const order = z.discriminatedUnion('type', [
 function register(name, description, fields, run, readOnly = false) {
   mcp.registerTool(name, {description, inputSchema:z.strictObject(fields), annotations:{readOnlyHint:readOnly}}, async (args, {signal}) => {
     try {
-      const {jpeg, ...value} = await run(args, signal);
+      const {jpeg, png, ...value} = await run(args, signal);
       const content = [{type:'text', text:JSON.stringify(value)}];
+      if (png) content.push({type:'image', mimeType:'image/png', data:png.toString('base64')});
       if (jpeg) content.push({type:'image', mimeType:'image/jpeg', data:jpeg.toString('base64')});
       return {structuredContent:value, content};
     } catch (error) {
@@ -66,12 +69,24 @@ function register(name, description, fields, run, readOnly = false) {
     }
   });
 }
+async function invite(room, role) {
+  const code = role === 'OBSERVER' ? room.observationCode : room.roomCode;
+  if (!/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/.test(code ?? '')) return room;
+  const url = game.origin === publicOrigin ? publicOrigin + '/join/#' + code : undefined;
+  const invitation = {code, role, server:game.origin, ...(url ? {url} : {})};
+  try {
+    const png = await QRCode.toBuffer(url ?? code, {width:320, margin:4, errorCorrectionLevel:'M'});
+    return {...room, invitation, png};
+  } catch {
+    return {...room, invitation};
+  }
+}
 const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
-register('create_game','Создать отдельную учебную игру. Сохраняет полномочия локально и возвращает gameId и persisted.',{mission}, ({mission},s) => game.create(mission,s));
-register('create_match','Создать матч «Поиск артефакта» на двоих и занять синюю команду. Возвращает ID комнаты и сохраняет токен локально.',
-  {publicRoom:z.boolean().default(true)},({publicRoom},s)=>game.createMatch(publicRoom,s));
+register('create_game','Создать отдельную учебную игру. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission}, async ({mission},s) => invite(await game.create(mission,s),'OBSERVER'));
+register('create_match','Создать матч «Поиск артефакта» на двоих и занять синюю команду. Возвращает код и PNG QR для соперника. Сразу покажите их человеку.',
+  {publicRoom:z.boolean().default(true)},async ({publicRoom},s)=>invite(await game.createMatch(publicRoom,s),'PLAYER'));
 register('join_match','Занять красную команду в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
   {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
 register('join_room','Войти по ключу из восьми символов. Ключ игрока занимает свободный слот. Ключ наблюдателя даёт чтение карты без управления.',
