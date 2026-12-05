@@ -25,6 +25,7 @@ export class GameClient {
     this.credentials = credentials;
     this.sessions = new Map();
     this.joinRequests = new Map();
+    this.roomCodes = new Map();
   }
 
   async token(id) {
@@ -85,20 +86,29 @@ export class GameClient {
     return this.save(await this.request(`games/${gameId}/join`,'POST',{requestId:this.joinRequests.get(gameId)},undefined,signal));
   }
 
-  async save({gameId,token,team}) {
+  async joinCode(roomCode, signal) {
+    const knownGame = this.roomCodes.get(roomCode);
+    if (knownGame) throw new GameError("ALREADY_JOINED", "Комната уже подключена. Используйте её gameId.", 409);
+    if (!this.joinRequests.has(roomCode)) this.joinRequests.set(roomCode, randomUUID());
+    return this.save(await this.request("rooms/join", "POST", {roomCode, requestId:this.joinRequests.get(roomCode)}, undefined, signal));
+  }
+
+  async save({gameId,token,team,roomCode,mission}) {
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(gameId) || typeof token !== 'string' || !token) {
       throw new GameError('GAME_RESPONSE', 'Ответ создания игры не содержит действительной пары gameId и token.');
     }
+    const room = {...(team ? {team} : {}), ...(roomCode ? {roomCode} : {}), ...(mission ? {mission} : {})};
     this.sessions.set(gameId, token);
+    if (roomCode) this.roomCodes.set(roomCode, gameId);
     const temporary = join(this.folder, randomUUID() + '.tmp');
     try {
       await mkdir(this.folder, { recursive:true, mode:0o700 });
       await writeFile(temporary, JSON.stringify({server:this.origin, gameId, token}), {mode:0o600, flag:'wx'});
       await rename(temporary, join(this.folder, gameId + '.json'));
-      return {gameId, persisted:true, ...(team ? {team} : {})};
+      return {gameId, persisted:true, ...room};
     } catch {
       await rm(temporary, {force:true}).catch(() => {});
-      return {gameId, persisted:false, ...(team ? {team} : {}), warning:'Полномочия доступны до завершения этого процесса. Проверьте права на каталог сессий.'};
+      return {gameId, persisted:false, ...room, warning:'Полномочия доступны до завершения этого процесса. Проверьте права на каталог сессий.'};
     }
   }
 

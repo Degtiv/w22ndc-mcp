@@ -30,7 +30,6 @@ if (values['list-tools']) {
 }
 const game = new GameClient(values.server, resolve(values['session-dir']), values.credentials && resolve(values.credentials));
 const video = new CameraVideo(game);
-const transitions = new Map();
 const mcp = new McpServer({name:pkg.name, version:pkg.version}, {
   instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом.'
 });
@@ -75,30 +74,18 @@ register('create_match','Создать матч «Поиск артефакта
   {publicRoom:z.boolean().default(true)},({publicRoom},s)=>game.createMatch(publicRoom,s));
 register('join_match','Занять красную команду в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
   {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
+register('join_room','Войти по ключу из восьми символов. В кампании подключает к одной стороне с игроком, в PvP занимает свободную команду.',
+  {roomCode:z.string().trim().toUpperCase().regex(/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/)}, ({roomCode},s) => game.joinCode(roomCode,s));
 const view = ({gameId},s) => game.player(gameId,'/session','GET',undefined,s);
 register('connect_game','Проверить полномочия сохранённой сессии и получить её фазу и задачи.',{gameId:id}, view, true);
 register('get_game','Получить фазу и цели сессии. Обзор и связь запрашиваются через локаторы.',{gameId:id}, view, true);
 register('list_locators','Получить адреса работающих локаторов в радиусе главной базы.',{gameId:id},
   ({gameId},s) => game.player(gameId,'/locators','GET',undefined,s), true);
-register('next_mission','После победы открывает следующую миссию. Повтор для той же игры возвращает созданную сессию в рамках этого процесса.',{gameId:id}, ({gameId},signal) => {
-  if (transitions.has(gameId)) return transitions.get(gameId);
-  const pending = (async () => {
-    const data = await view({gameId},signal);
-    if (data.mode !== 'campaign' || data.phase !== 'SUCCEEDED') {
-      throw new GameError('MISSION_NOT_SUCCEEDED','Переход доступен после подтверждённой победы.');
-    }
-    const index = missions.indexOf(data.objectives?.[0]?.id);
-    if (index < 0) throw new GameError('UNKNOWN_MISSION','Сценарий отсутствует в порядке кампании адаптера.');
-    const next = missions[index + 1];
-    if (!next) return {completed:true};
-    return {...await game.create(next, signal), mission:next};
-  })().catch(error => {
-    transitions.delete(gameId);
-    throw error;
+register('next_mission','Запросить переход после победы в той же комнате. Передайте fromMission из objectives[0].id. При повторе запроса комната остаётся на следующей миссии.',
+  {gameId:id, fromMission:mission}, async ({gameId,fromMission},signal) => {
+    const result = await game.player(gameId,'/campaign/advance','POST',{fromMission},signal);
+    return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
-  transitions.set(gameId,pending);
-  return pending;
-});
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
 register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. Координаты в метрах.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
@@ -119,7 +106,8 @@ register('cancel_orders','Отменить активный и ожидающи�
   return {cancelled:true};
 });
 register('workshop_action','Вызов сборщика или сборка на базе. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
-  z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
+  z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
+  z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
 ])}, (a,s) => game.player(a.gameId,'/workshop/actions','POST',a.action,s));
 register('speedlink_snapshot','Один полный снимок доступных групп WaveSpeedlink, без захвата управления. Строки протокола содержат сантиметры.',{
   ...drone, mask:z.number().int().min(1).max(127).default(71)

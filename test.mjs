@@ -49,7 +49,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,23);
+  assert.equal(tools.length,24);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -121,7 +121,7 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   const other = await client(t,server,otherDir,file);
   assert.equal((await ok(other,'connect_game',{gameId:foreign.gameId})).objectives[0].id,'recon');
   assert.ok(Array.isArray((await ok(mcp,'public_rooms')).rooms));
-  assert.equal((await call(mcp,'next_mission',{gameId:recon})).structuredContent.error,'MISSION_NOT_SUCCEEDED');
+  assert.equal((await call(mcp,'next_mission',{gameId:recon,fromMission:'recon'})).structuredContent.error,'MISSION_NOT_SUCCEEDED');
   await ok(other,'disconnect_center',{gameId:foreign.gameId});
   assert.equal((await ok(other,'get_game',{gameId:foreign.gameId})).phase,'FAILED');
 });
@@ -130,11 +130,11 @@ test('create and join an artifact match with separate team credentials', {skip:!
   const server = process.env.W22_TEST_SERVER;
   const blue = await client(t,server,await localFolder(t));
   const red = await client(t,server,await localFolder(t));
-  const {gameId,team} = await ok(blue,'create_match',{publicRoom:true});
+  const {gameId,team,roomCode} = await ok(blue,'create_match',{publicRoom:true});
   assert.equal(team,'BLUE');
   assert.equal((await ok(blue,'get_game',{gameId})).phase,'WAITING');
   assert.ok((await ok(red,'public_rooms',{})).rooms.some(room=>room.id === gameId));
-  assert.equal((await ok(red,'join_match',{gameId})).team,'RED');
+  assert.equal((await ok(red,'join_room',{roomCode})).team,'RED');
   assert.equal((await ok(blue,'get_game',{gameId})).phase,'RUNNING');
   const snapshot = await ok(red,'scan_locator',{gameId,unitId:'red-scout'});
   assert.ok(snapshot.arena?.units.length && snapshot.arena.units.every(unit=>unit.id.startsWith('red-')));
@@ -183,8 +183,9 @@ test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_S
   assert.ok(stream.structuredContent.frames > 1);
   assert.ok(stream.content.some(item => item.type === 'image'));
   assert.equal((await ok(mcp,'get_game',{gameId})).phase,'SUCCEEDED');
-  const [next, same] = await Promise.all([ok(mcp,'next_mission',{gameId}),ok(mcp,'next_mission',{gameId})]);
+  const [next, same] = await Promise.all([ok(mcp,'next_mission',{gameId,fromMission:'camera-training'}),ok(mcp,'next_mission',{gameId,fromMission:'camera-training'})]);
   assert.equal(next.mission,'recovery');
+  assert.equal(next.gameId,gameId);
   assert.deepEqual(same,next);
   assert.equal((await ok(mcp,'get_game',{gameId:next.gameId})).objectives[0].id,'recovery');
 });
