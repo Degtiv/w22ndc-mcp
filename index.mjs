@@ -85,7 +85,7 @@ const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать отдельную учебную игру. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission}, async ({mission},s) => invite(await game.create(mission,s),'OBSERVER'));
-register('create_match','Создать матч «Поиск артефакта» на двоих и занять синюю команду. Возвращает код и PNG QR для соперника. Сразу покажите их человеку.',
+register('create_match','Создать пятиминутный «Поиск артефакта» на двоих и занять синюю команду. Сразу покажите человеку код и PNG QR для соперника.',
   {publicRoom:z.boolean().default(true)},async ({publicRoom},s)=>invite(await game.createMatch(publicRoom,s),'PLAYER'));
 register('join_match','Занять красную команду в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
   {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
@@ -106,14 +106,14 @@ register('next_mission','Запросить переход после побед
     return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
-register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. Координаты в метрах.',drone,
+register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
 register('report_locator','Передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
   (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,locatorPath(a.unitId)+'/report','POST',undefined,s));
 register('get_order_outcome','Прочитать сохранённый итог приказа по номеру и pileId, если приказ создал или изменил кучу. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
-register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId.',{...drone, transport:channel, order},
+register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В PvP FIRE может идти одновременно с GO. Высота полёта ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
   (a,s) => {
     if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
     if (a.order.type === 'FIRE' && a.order.targetUnitId) throw new GameError('HTTP_REQUIRED','В PvP адресный выстрел передаётся по HTTP.');

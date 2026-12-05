@@ -151,8 +151,45 @@ test('create and join an artifact match with separate team credentials', {skip:!
   const snapshot = await ok(red,'scan_locator',{gameId,unitId:'red-scout'});
   assert.ok(snapshot.arena?.units.length && snapshot.arena.units.every(unit=>unit.id.startsWith('red-')));
   assert.ok((await call(red,'send_order',{gameId,unitId:'blue-scout',order:{type:'GO',target:{x:18,y:15}}})).isError);
-  await ok(red,'disconnect_center',{gameId});
+  assert.ok(snapshot.arena.remainingTicks <= 18000);
+  assert.equal(snapshot.arena.maxAltitudeMeters,18);
+  assert.ok(!snapshot.objects.some(contact=>contact.id.startsWith('artifact:')));
+
+  const observer = await client(t,server,await localFolder(t));
+  assert.equal((await ok(observer,'join_room',{roomCode:created.structuredContent.observationCode})).role,'OBSERVER');
+  const blueView = () => ok(blue,'scan_locator',{gameId,unitId:'blue-scout'});
+  async function order(unitId, command, expected) {
+    const {orderId} = await ok(blue,'send_order',{gameId,unitId,order:command});
+    for (let attempt=0;attempt<70;attempt++) {
+      const result = await call(blue,'get_order_outcome',{gameId,orderId});
+      if (!result.isError) {
+        assert.equal(result.structuredContent.outcome,expected,JSON.stringify(command));
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve,125));
+    }
+    assert.fail('Timed out waiting for order result');
+  }
+  let signal;
+  for (const y of [9,19,29,39]) {
+    await order('blue-scout',{type:'GO',target:{x:27,y,z:8}},'ARRIVED');
+    signal = (await blueView()).objects.find(item=>item.id.startsWith('artifact:pile:'));
+    if (signal) break;
+  }
+  assert.ok(signal,'The scout found the signal on one of the neutral routes');
+  const pileId = Number(signal.id.split(':').at(-1));
+  assert.ok((await ok(observer,'scan_locator',{gameId,unitId:'blue-scout'})).objects.some(item=>item.id===signal.id));
+  const {x,y} = signal.position;
+  await order('blue-collector',{type:'GO',target:{x:16,y}},'ARRIVED');
+  await order('blue-collector',{type:'GO',target:{x:x-1.9,y}},'ARRIVED');
+  await order('blue-collector',{type:'TAKE',pileId},'DONE');
+  await order('blue-collector',{type:'PUT_CARGO'},'DONE');
+  assert.ok((await blueView()).objects.some(item=>item.id==='artifact:unit:blue-collector'));
+  await order('blue-collector',{type:'GO',target:{x:16,y}},'ARRIVED');
+  await order('blue-collector',{type:'GO',target:{x:16,y:24}},'ARRIVED');
+  await order('blue-collector',{type:'UNLOAD'},'ARTIFACT_DELIVERED');
   assert.equal((await ok(blue,'get_game',{gameId})).winner,'BLUE');
+  assert.equal((await ok(red,'get_game',{gameId})).phase,'FAILED');
 });
 
 test('campaign player transfers the only seat and keeps the map', {skip:!process.env.W22_TEST_SERVER}, async t => {
