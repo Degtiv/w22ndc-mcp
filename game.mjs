@@ -93,11 +93,17 @@ export class GameClient {
     return this.save(await this.request("rooms/join", "POST", {roomCode, requestId:this.joinRequests.get(roomCode)}, undefined, signal));
   }
 
-  async save({gameId,token,team,roomCode,mission}) {
+  async releaseSlot(gameId, signal) {
+    const observer = await this.player(gameId, "/rooms/handoff", "POST", undefined, signal);
+    for (const [code,id] of this.roomCodes) if (id === gameId) this.roomCodes.delete(code);
+    return this.save(observer);
+  }
+
+  async save({gameId,token,team,roomCode,observationCode,mission,role}) {
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(gameId) || typeof token !== 'string' || !token) {
       throw new GameError('GAME_RESPONSE', 'Ответ создания игры не содержит действительной пары gameId и token.');
     }
-    const room = {...(team ? {team} : {}), ...(roomCode ? {roomCode} : {}), ...(mission ? {mission} : {})};
+    const room = {...(team ? {team} : {}), ...(roomCode ? {roomCode} : {}), ...(mission ? {mission} : {}), ...(observationCode ? {observationCode} : {}), ...(role ? {role} : {})};
     this.sessions.set(gameId, token);
     if (roomCode) this.roomCodes.set(roomCode, gameId);
     const temporary = join(this.folder, randomUUID() + '.tmp');

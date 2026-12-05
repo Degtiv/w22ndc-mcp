@@ -49,7 +49,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,24);
+  assert.equal(tools.length,26);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -133,6 +133,7 @@ test('create and join an artifact match with separate team credentials', {skip:!
   const {gameId,team,roomCode} = await ok(blue,'create_match',{publicRoom:true});
   assert.equal(team,'BLUE');
   assert.equal((await ok(blue,'get_game',{gameId})).phase,'WAITING');
+  assert.deepEqual((await ok(blue,'list_slots',{gameId})).slots,[{id:'BLUE',occupied:true},{id:'RED',occupied:false}]);
   assert.ok((await ok(red,'public_rooms',{})).rooms.some(room=>room.id === gameId));
   assert.equal((await ok(red,'join_room',{roomCode})).team,'RED');
   assert.equal((await ok(blue,'get_game',{gameId})).phase,'RUNNING');
@@ -141,6 +142,26 @@ test('create and join an artifact match with separate team credentials', {skip:!
   assert.ok((await call(red,'send_order',{gameId,unitId:'blue-scout',order:{type:'GO',target:{x:18,y:15}}})).isError);
   await ok(red,'disconnect_center',{gameId});
   assert.equal((await ok(blue,'get_game',{gameId})).winner,'BLUE');
+});
+
+test('campaign player transfers the only seat and keeps the map', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const server = process.env.W22_TEST_SERVER;
+  const host = await client(t,server,await localFolder(t));
+  const pilot = await client(t,server,await localFolder(t));
+  const {gameId,roomCode,observationCode} = await ok(host,'create_game',{mission:'recon'});
+  assert.equal((await call(pilot,'join_room',{roomCode})).structuredContent.status,409);
+  const observer = await client(t,server,await localFolder(t));
+  assert.equal((await ok(observer,'join_room',{roomCode:observationCode})).role,'OBSERVER');
+  assert.equal((await ok(observer,'list_slots',{gameId})).slots[0].occupied,true);
+  assert.equal((await ok(host,'release_slot',{gameId})).role,'OBSERVER');
+  assert.equal((await ok(observer,'list_slots',{gameId})).slots[0].occupied,false);
+  assert.equal((await ok(pilot,'join_room',{roomCode})).role,'PLAYER');
+  const drone = {gameId,unitId:'scout'};
+  const view = await ok(host,'scan_locator',drone);
+  const target = {x:view.locator.position.x+2,y:view.locator.position.y};
+  assert.ok((await ok(pilot,'send_order',{...drone,order:{type:'GO',target}})).orderId);
+  const denied = await call(observer,'send_order',{...drone,order:{type:'GO',target}});
+  assert.equal(denied.structuredContent.status,401);
 });
 
 test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_SERVER}, async t => {

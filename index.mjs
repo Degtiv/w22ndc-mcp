@@ -74,11 +74,15 @@ register('create_match','Создать матч «Поиск артефакта
   {publicRoom:z.boolean().default(true)},({publicRoom},s)=>game.createMatch(publicRoom,s));
 register('join_match','Занять красную команду в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
   {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
-register('join_room','Войти по ключу из восьми символов. В кампании подключает к одной стороне с игроком, в PvP занимает свободную команду.',
+register('join_room','Войти по ключу из восьми символов. Ключ игрока занимает свободный слот. Ключ наблюдателя даёт чтение карты без управления.',
   {roomCode:z.string().trim().toUpperCase().regex(/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/)}, ({roomCode},s) => game.joinCode(roomCode,s));
 const view = ({gameId},s) => game.player(gameId,'/session','GET',undefined,s);
 register('connect_game','Проверить полномочия сохранённой сессии и получить её фазу и задачи.',{gameId:id}, view, true);
 register('get_game','Получить фазу и цели сессии. Обзор и связь запрашиваются через локаторы.',{gameId:id}, view, true);
+register('list_slots','Получить информацию о местах управления комнаты.',{gameId:id},
+  ({gameId},s) => game.player(gameId,'/rooms/slots','GET',undefined,s), true);
+register('release_slot','Освободить единственное место управления в кампании и перейти в наблюдение. Вызывается по команде игрока.',{gameId:id},
+  ({gameId},s)=>game.releaseSlot(gameId,s));
 register('list_locators','Получить адреса работающих локаторов в радиусе главной базы.',{gameId:id},
   ({gameId},s) => game.player(gameId,'/locators','GET',undefined,s), true);
 register('next_mission','Запросить переход после победы в той же комнате. Передайте fromMission из objectives[0].id. При повторе запроса комната остаётся на следующей миссии.',
