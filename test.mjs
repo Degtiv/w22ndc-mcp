@@ -57,7 +57,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,26);
+  assert.equal(tools.length,27);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -260,4 +260,27 @@ test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_S
   assert.equal(next.gameId,gameId);
   assert.deepEqual(same,next);
   assert.equal((await ok(mcp,'get_game',{gameId:next.gameId})).objectives[0].id,'recovery');
+});
+
+
+test('FFA four seats, explicit host launch and side-specific observations', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const server=process.env.W22_TEST_SERVER;
+  const host=await client(t,server,await localFolder(t));
+  const guest=await client(t,server,await localFolder(t));
+  const room=await ok(host,'create_match',{mode:'ffa',publicRoom:false});
+  const {gameId,roomCode}=room;
+  await ok(guest,'join_room',{roomCode});
+  const {slots}=await ok(host,'list_slots',{gameId});
+  assert.equal(slots.length,4);
+  assert.equal(slots.filter(slot=>slot.occupied).length,2);
+  assert.equal((await ok(guest,'get_game',{gameId})).phase,'WAITING');
+  assert.ok((await call(guest,'start_match',{gameId})).isError);
+  assert.ok((await ok(host,'start_match',{gameId})).started);
+  assert.deepEqual((await ok(host,'list_locators',{gameId})).locators,['blue-scout']);
+  const view=await ok(host,'scan_locator',{gameId,unitId:'blue-scout'});
+  assert.equal(view.arena.mapWidth,2048);
+  assert.equal(view.arena.units.length,2);
+  assert.equal(view.arena.workshop.blueprints.LARGE.buildSeconds,60);
+  await ok(guest,'disconnect_center',{gameId});
+  assert.equal((await ok(host,'get_game',{gameId})).winner,'BLUE');
 });

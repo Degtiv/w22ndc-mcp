@@ -3,7 +3,7 @@ import { GameError } from './game.mjs';
 
 const reasons = ['UNKNOWN','UNAUTHORIZED','NO_LINK','NO_SPEEDLINK','UNIT_BUSY','CONTROL_REQUIRED','INVALID_INPUT','UNKNOWN_CODE','UNKNOWN_STREAM','LIMIT_REACHED','MISSION_ENDED'];
 const kinds = ['UNKNOWN','WALL','PILE','DRONE','TARGET','CENTER','WORKSHOP','TRAILER'];
-const orderCodes = {GO:1, TURN:2, FACE_PILE:3, INSPECT:7, TAKE:8, PUT_CARGO:9, PUT_GROUND:10, HITCH:11, DETACH:12, UNLOAD:13, FIRE:15, REPAIR:16};
+const orderCodes = {GO:1, TURN:2, FACE_PILE:3, INSPECT:7, TAKE:8, PUT_CARGO:9, PUT_GROUND:10, HITCH:11, DETACH:12, UNLOAD:13, FIRE:15, REPAIR:16, REARM:17};
 
 function orderPacket(unitId, order) {
   let args = [];
@@ -13,6 +13,7 @@ function orderPacket(unitId, order) {
     args = args.map(meters => Math.round(meters * 100));
   } else if (order.type === 'TURN') args = [Math.round(order.headingRadians * 1000)];
   else if (order.pileId !== undefined) args = [order.pileId];
+  else if (order.type === 'FIRE' && order.targetUnitId) args = [order.targetUnitId];
   else if (order.type === 'REPAIR') args = [order.targetUnitId, ...order.partIds];
   return [32, 2, unitId, orderCodes[order.type], args];
 }

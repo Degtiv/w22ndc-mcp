@@ -49,7 +49,7 @@ const order = z.discriminatedUnion('type', [
   z.strictObject({type:z.literal('TURN'), headingRadians:z.number()}),
   z.strictObject({type:z.literal('FACE_PILE'), pileId:pile.optional()}),
   ...['INSPECT','TAKE'].map(type => z.strictObject({type:z.literal(type), pileId:pile})),
-  ...['PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD'].map(type => z.strictObject({type:z.literal(type)})),
+  ...['PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','REARM'].map(type => z.strictObject({type:z.literal(type)})),
   z.strictObject({type:z.literal('FIRE'), targetUnitId:unit.optional()}),
   z.strictObject({type:z.literal('REPAIR'), targetUnitId:unit, partIds:partIds.max(2)})
 ]);
@@ -85,9 +85,12 @@ const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать отдельную учебную игру. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission}, async ({mission},s) => invite(await game.create(mission,s),'OBSERVER'));
-register('create_match','Создать пятиминутный «Поиск артефакта» на двоих и занять синюю команду. Сразу покажите человеку код и PNG QR для соперника.',
-  {publicRoom:z.boolean().default(true)},async ({publicRoom},s)=>invite(await game.createMatch(publicRoom,s),'PLAYER'));
-register('join_match','Занять красную команду в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
+register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). Сразу покажите игроку код комнаты и PNG QR.',
+  {mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true)},
+  async ({mode,publicRoom},s)=>invite(await game.createMatch(mode,publicRoom,s),'PLAYER'));
+register('start_match','Создатель запускает FFA при 2–4 занятых местах. Сверьте list_slots, запросите старт по команде игрока и проверьте фазу через get_game.',
+  {gameId:id},async ({gameId},s)=>{await game.player(gameId,'/rooms/start','POST',undefined,s);return {started:true};});
+register('join_match','Занять свободное место в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
   {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
 register('join_room','Войти по ключу из восьми символов. Ключ игрока занимает свободный слот. Ключ наблюдателя даёт чтение карты без управления.',
   {roomCode:z.string().trim().toUpperCase().regex(/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/)}, ({roomCode},s) => game.joinCode(roomCode,s));
@@ -116,7 +119,6 @@ register('get_order_outcome','Прочитать сохранённый итог
 register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В PvP FIRE может идти одновременно с GO. Высота полёта ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
   (a,s) => {
     if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
-    if (a.order.type === 'FIRE' && a.order.targetUnitId) throw new GameError('HTTP_REQUIRED','В PvP адресный выстрел передаётся по HTTP.');
     return wave(game,'order',a,s);
   });
 register('cancel_orders','Отменить активный и ожидающие приказы указанного дрона.',{...drone, transport:channel}, async (a,s) => {

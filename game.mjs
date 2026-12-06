@@ -75,8 +75,8 @@ export class GameClient {
     return this.save(await this.request('games', 'POST', {mode:'campaign', campaign:{mission}}, undefined, signal));
   }
 
-  async createMatch(publicRoom, signal) {
-    return this.save(await this.request('games','POST',{mode:'pvp',publicRoom},undefined,signal));
+  async createMatch(mode, publicRoom, signal) {
+    return this.save(await this.request('games','POST',{mode,publicRoom},undefined,signal));
   }
 
   async joinMatch(gameId, signal) {
