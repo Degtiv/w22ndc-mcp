@@ -126,7 +126,7 @@ register('cancel_orders','Отменить активный и ожидающи�
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
 });
-register('workshop_action','Вызов сборщика или сборка на базе. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
+register('workshop_action','Вызов сборщика или сборка на базе. В FFA сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает привезённые улучшения по порядку. ASSEMBLE вернёт UPGRADE_REQUIRED в результате приказа, если уровень цеха недостаточен. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
   z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
 ])}, (a,s) => game.player(a.gameId,'/workshop/actions','POST',a.action,s));
