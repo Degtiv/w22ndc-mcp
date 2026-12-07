@@ -278,7 +278,7 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.ok((await ok(host,'start_match',{gameId})).started);
   assert.deepEqual((await ok(host,'list_locators',{gameId})).locators,['blue-scout']);
   const view=await ok(host,'scan_locator',{gameId,unitId:'blue-scout'});
-  assert.equal(view.arena.mapWidth,2048);
+  assert.equal(view.arena.mapWidth,384);
   assert.equal(view.arena.units.length,2);
   assert.ok((await call(host,'camera_video',{gameId,debug:true,durationMs:250})).isError);
   assert.equal(view.arena.workshop.blueprints.LARGE.buildSeconds,60);
