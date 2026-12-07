@@ -10,6 +10,9 @@ import { CameraVideo } from './camera.mjs';
 import { wave } from './speedlink.mjs';
 import pkg from './package.json' with {type:'json'};
 
+const release = /^(\d+\.\d+\.\d+)-r\.(0|[1-9]\d*)$/.exec(pkg.version);
+if (!release) throw new Error('Expected npm version MAJOR.MINOR.PATCH-r.REVISION.');
+const version = release[1] + '-' + release[2].padStart(2,'0');
 const publicOrigin = 'https://w22ndc.sknt.ru';
 const {values} = parseArgs({options:{
   server:{type:'string', default:publicOrigin},
@@ -17,13 +20,13 @@ const {values} = parseArgs({options:{
   credentials:{type:'string'}, version:{type:'boolean'}, help:{type:'boolean'}, 'list-tools':{type:'boolean'}
 }});
 if (values.help || values.version) {
-  console.log(values.help ? 'w22ndc-mcp [--server URL] [--session-dir DIR] [--credentials FILE] [--list-tools] [--version]' : pkg.version);
+  console.log(values.help ? 'w22ndc-mcp [--server URL] [--session-dir DIR] [--credentials FILE] [--list-tools] [--version]' : version);
   process.exit(0);
 }
 if (values['list-tools']) {
   const {Client} = await import('@modelcontextprotocol/sdk/client/index.js');
   const {StdioClientTransport} = await import('@modelcontextprotocol/sdk/client/stdio.js');
-  const probe = new Client({name:'w22ndc-discovery',version:pkg.version});
+  const probe = new Client({name:'w22ndc-discovery',version});
   try {
     await probe.connect(new StdioClientTransport({command:process.execPath,args:process.argv.slice(1).filter(arg => arg !== '--list-tools')}));
     console.log(JSON.stringify({serverInfo:probe.getServerVersion(), ...(await probe.listTools())}, null, 2));
@@ -32,7 +35,7 @@ if (values['list-tools']) {
 }
 const game = new GameClient(values.server, resolve(values['session-dir']), values.credentials && resolve(values.credentials));
 const video = new CameraVideo(game);
-const mcp = new McpServer({name:pkg.name, version:pkg.version}, {
+const mcp = new McpServer({name:pkg.name, version}, {
   instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты сразу покажите человеку invitation.code для веб-клиента и приложите возвращённое PNG-изображение QR для Android. Укажите роль из invitation.role; для отдельного сервера сообщите invitation.server.'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
