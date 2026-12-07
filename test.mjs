@@ -280,7 +280,28 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   const view=await ok(host,'scan_locator',{gameId,unitId:'blue-scout'});
   assert.equal(view.arena.mapWidth,2048);
   assert.equal(view.arena.units.length,2);
+  assert.ok((await call(host,'camera_video',{gameId,debug:true,durationMs:250})).isError);
   assert.equal(view.arena.workshop.blueprints.LARGE.buildSeconds,60);
   await ok(guest,'disconnect_center',{gameId});
   assert.equal((await ok(host,'get_game',{gameId})).winner,'BLUE');
+});
+
+test('create, aim and read the private FFA debug stream through MCP', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const server=process.env.W22_TEST_SERVER;
+  const host=await client(t,server,await localFolder(t));
+  const guest=await client(t,server,await localFolder(t));
+  const {gameId,roomCode}=await ok(host,'create_match',{mode:'ffa',debug:true});
+  await ok(guest,'join_room',{roomCode});
+  await ok(host,'start_match',{gameId});
+  assert.equal((await ok(host,'get_game',{gameId})).debug,true);
+  await ok(host,'camera_aim',{gameId,yawDegrees:45,pitchDegrees:-20});
+  const video=await ok(host,'camera_video',{gameId,debug:true,durationMs:400});
+  assert.ok(video.frames>=2);
+  assert.equal(video.scene.unitId,'blue-debug-scout');
+  assert.equal(video.scene.camera.yawDegrees,45);
+  assert.ok(video.scene.objects.some(item => item.team==='BLUE' && item.model?.xsHull && item.model?.battery));
+  assert.ok(!(await ok(host,'public_rooms',{})).rooms.some(room => room.id===gameId));
+  const remote=await ok(guest,'camera_video',{gameId,debug:true,durationMs:250});
+  assert.equal(remote.scene.unitId,'red-debug-scout');
+  await ok(guest,'disconnect_center',{gameId});
 });

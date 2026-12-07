@@ -85,9 +85,9 @@ const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать отдельную учебную игру. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission}, async ({mission},s) => invite(await game.create(mission,s),'OBSERVER'));
-register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). Сразу покажите игроку код комнаты и PNG QR.',
-  {mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true)},
-  async ({mode,publicRoom},s)=>invite(await game.createMatch(mode,publicRoom,s),'PLAYER'));
+register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Сразу покажите игроку код комнаты и PNG QR.',
+  {mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),debug:z.boolean().optional()},
+  async ({mode,publicRoom,debug},s)=>invite(await game.createMatch(mode,publicRoom,debug,s),'PLAYER'));
 register('start_match','Создатель запускает FFA при 2–4 занятых местах. Сверьте list_slots, запросите старт по команде игрока и проверьте фазу через get_game.',
   {gameId:id},async ({gameId},s)=>{await game.player(gameId,'/rooms/start','POST',undefined,s);return {started:true};});
 register('join_match','Занять свободное место в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
@@ -139,7 +139,7 @@ register('speedlink_move','Передавать вектор движения п
 }, (a,s) => wave(game,'move',a,s));
 register('speedlink_fire','Отправить непосредственное действие учебного выстрела на «Полигоне». Требует свободный канал боевого дрона с WaveSpeedlink.',drone,
   (a,s) => wave(game,'fire',a,s));
-register('camera_aim','Повернуть камеры «Связного». Абсолютные мировые углы в градусах. Положительный pitch поднимает взгляд.',{
+register('camera_aim','Повернуть камеры «Связного» или DEBUG_SCOUT в отладочном FFA. Абсолютные мировые углы в градусах. Положительный pitch поднимает взгляд.',{
   gameId:id, yawDegrees:z.number().min(-180).max(180), pitchDegrees:z.number().min(-80).max(80)
 }, async ({gameId,...angles},s) => {
   await game.player(gameId,'/camera/aim','POST',angles,s);
@@ -147,9 +147,9 @@ register('camera_aim','Повернуть камеры «Связного». А�
 });
 register('camera_photo','Получить JPEG с камеры «Связного» и игровой тик снимка.',{gameId:id},
   ({gameId},s) => game.player(gameId,'/camera/photo','POST',undefined,s,'image/jpeg'));
-register('camera_video','Открыть трансляцию «Связного» на заданное время после первого кадра. Возвращает число кадров, тики и последний JPEG.',{
-  gameId:id, durationMs:z.number().int().min(250).max(20000).default(7000)
-}, ({gameId,durationMs},s) => video.record(gameId,durationMs,s));
+register('camera_video','Открыть трансляцию на заданное время после первого кадра. Для «Связного» возвращает число кадров, тики и последний JPEG. В отладочном FFA передайте debug=true для получения последней 3D-сцены DEBUG_SCOUT.',{
+  gameId:id, durationMs:z.number().int().min(250).max(20000).default(7000), debug:z.boolean().default(false)
+}, ({gameId,durationMs,debug},s) => video.record(gameId,durationMs,s,debug));
 register('camera_video_stop','Остановить трансляцию, открытую этим процессом адаптера.',{gameId:id}, async ({gameId}) => video.stop(gameId));
 register('disconnect_center','Завершить учебную игру, закрыть ожидающую комнату PvP или сдаться в начатом матче. Вызывается по явной команде игрока.',{gameId:id},
   async ({gameId},s) => {

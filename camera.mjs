@@ -6,22 +6,22 @@ export class CameraVideo {
     this.active = new Map();
   }
 
-  async record(gameId, durationMs, signal) {
+  async record(gameId, durationMs, signal, debug = false) {
     const token = await this.game.token(gameId);
     if (this.active.has(gameId)) throw new GameError('VIDEO_ACTIVE', 'Сначала остановите текущую трансляцию.');
     if (signal?.aborted) throw new GameError('CANCELLED', 'Трансляция отменена.');
-    const url = new URL('/api/v2/camera/video', this.game.origin);
+    const url = new URL(debug ? '/api/v2/camera/debug' : '/api/v2/camera/video', this.game.origin);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
     return new Promise((resolve,reject) => {
-      let firstTick = null, lastTick = null, frames = 0, jpeg, requested, wait;
+      let firstTick = null, lastTick = null, frames = 0, jpeg, scene, requested, wait;
       const finish = (error, reason, closeCode) => {
         clearTimeout(wait);
         this.active.delete(gameId);
         signal?.removeEventListener('abort', abort);
         if (error) reject(error);
-        else resolve({frames, firstTick, lastTick, reason, closeCode, jpeg});
+        else resolve({frames, firstTick, lastTick, reason, closeCode, jpeg, ...(debug ? {scene} : {})});
       };
       const stop = reason => {
         if (requested) return;
@@ -36,16 +36,26 @@ export class CameraVideo {
       wait = setTimeout(() => stop('startup_timeout'),8000);
       socket.addEventListener('open',() => socket.send(JSON.stringify([gameId,token])));
       socket.addEventListener('message',({data}) => {
-        if (requested || !(data instanceof ArrayBuffer) || data.byteLength <= 10) return;
-        const bytes = Buffer.from(data);
-        if (bytes[8] !== 0xff || bytes[9] !== 0xd8) return;
-        lastTick = Number(bytes.readBigUInt64BE(0));
+        if (requested) return;
+        if (debug) {
+          if (typeof data!=='string') return;
+          let decoded;
+          try { decoded=JSON.parse(data); } catch { return; }
+          if (!Number.isSafeInteger(decoded?.tick) || !decoded.camera || !Array.isArray(decoded.objects)) return;
+          scene=decoded;
+          lastTick=decoded.tick;
+        } else {
+          if (!(data instanceof ArrayBuffer) || data.byteLength<=10) return;
+          const bytes=Buffer.from(data);
+          if (bytes[8]!==0xff || bytes[9]!==0xd8) return;
+          lastTick=Number(bytes.readBigUInt64BE(0));
+          jpeg=bytes.subarray(8);
+        }
         if (frames++ === 0) {
           firstTick = lastTick;
           clearTimeout(wait);
           wait = setTimeout(() => stop('duration'), durationMs);
         }
-        jpeg = bytes.subarray(8);
       });
       socket.addEventListener('close', ({code}) => {
         if (!this.active.has(gameId) || this.active.get(gameId) !== stop) return;
