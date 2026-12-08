@@ -57,7 +57,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,27);
+   assert.equal(tools.length,29);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -280,6 +280,7 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   const view=await ok(host,'scan_locator',{gameId,unitId:'blue-scout'});
   assert.equal(view.arena.mapWidth,384);
   assert.equal(view.arena.units.length,2);
+  assert.equal(view.arena.units.find(u=>u.id==='blue-collector').model.parts.filter(k=>k==='manipulator').length,2);
   assert.ok((await call(host,'camera_video',{gameId,debug:true,durationMs:250})).isError);
   assert.equal(view.arena.workshop.blueprints.LARGE.buildSeconds,60);
   await ok(guest,'disconnect_center',{gameId});
@@ -299,6 +300,8 @@ test('create, aim and read the private FFA debug stream through MCP', {skip:!pro
   assert.ok(video.frames>=2);
   assert.equal(video.scene.unitId,'blue-debug-scout');
   assert.equal(video.scene.camera.yawDegrees,45);
+  const q=video.scene.objects.find(item=>item.shape.id==='unit:blue-collector').orientation;
+  assert.ok(Math.abs(Math.hypot(q.x,q.y,q.z,q.w)-1)<1e-5);
   assert.ok(video.scene.objects.some(item => item.team==='BLUE' && item.model?.xsHull && item.model?.battery));
   assert.ok(!(await ok(host,'public_rooms',{})).rooms.some(room => room.id===gameId));
   const remote=await ok(guest,'camera_video',{gameId,debug:true,durationMs:250});

@@ -100,8 +100,12 @@ register('join_room','Войти по ключу из восьми символ�
 const view = ({gameId},s) => game.player(gameId,'/session','GET',undefined,s);
 register('connect_game','Проверить полномочия сохранённой сессии и получить её фазу и задачи.',{gameId:id}, view, true);
 register('get_game','Получить фазу и цели сессии. Обзор и связь запрашиваются через локаторы.',{gameId:id}, view, true);
-register('list_slots','Получить информацию о местах управления комнаты.',{gameId:id},
+register('list_slots','Получить места управления, владельца комнаты и схему арены перед стартом.',{gameId:id},
   ({gameId},s) => game.player(gameId,'/rooms/slots','GET',undefined,s), true);
+register('change_team','Перейти на свободную команду до старта PvP. Возвращает новый код наблюдения.',
+  {gameId:id,team:z.enum(['BLUE','RED','GREEN','AMBER'])},({gameId,team},s)=>game.changeTeam(gameId,team,s));
+register('leave_room','Выйти из комнаты по прямому указанию игрока. В активном PvP сторона выбывает. Если вышел последний игрок, комната удаляется.',
+  {gameId:id},({gameId},s)=>game.leaveRoom(gameId,s));
 register('release_slot','Освободить единственное место управления в кампании и перейти в наблюдение. Вызывается по команде игрока.',{gameId:id},
   ({gameId},s)=>game.releaseSlot(gameId,s));
 register('list_locators','Получить адреса работающих локаторов в радиусе главной базы.',{gameId:id},
@@ -112,7 +116,7 @@ register('next_mission','Запросить переход после побед
     return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
-register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
+register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. В FFA model.parts перечисляет видимые установленные детали, включая повторные экземпляры. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
 register('report_locator','Передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
   (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,locatorPath(a.unitId)+'/report','POST',undefined,s));
@@ -129,7 +133,7 @@ register('cancel_orders','Отменить активный и ожидающи�
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
 });
-register('workshop_action','Вызов сборщика или сборка на базе. В FFA сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает привезённые улучшения по порядку. ASSEMBLE вернёт UPGRADE_REQUIRED в результате приказа, если уровень цеха недостаточен. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
+register('workshop_action','Вызов сборщика или сборка на базе. В FFA ASSEMBLE принимает ID совместимых деталей со склада, включая свой комплект. Чертежи служат примерами. Два работающих манипулятора дают сбор деталей, модуль локации даёт обзор. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
   z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
 ])}, (a,s) => game.player(a.gameId,'/workshop/actions','POST',a.action,s));

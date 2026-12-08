@@ -99,6 +99,23 @@ export class GameClient {
     return this.save(observer);
   }
 
+  async changeTeam(gameId, team, signal) {
+    return this.save(await this.player(gameId, "/rooms/team", "POST", {team}, signal));
+  }
+
+  async leaveRoom(gameId, signal) {
+    await this.player(gameId, "/rooms/membership", "DELETE", undefined, signal);
+    this.sessions.delete(gameId);
+    this.joinRequests.delete(gameId);
+    for (const [code,id] of this.roomCodes) {
+      if (id !== gameId) continue;
+      this.roomCodes.delete(code);
+      this.joinRequests.delete(code);
+    }
+    await rm(join(this.folder, gameId + '.json'), {force:true}).catch(() => {});
+    return {left:true};
+  }
+
   async save({gameId,token,team,roomCode,observationCode,mission,role}) {
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(gameId) || typeof token !== 'string' || !token) {
       throw new GameError('GAME_RESPONSE', 'Ответ создания игры не содержит действительной пары gameId и token.');
