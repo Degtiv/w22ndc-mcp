@@ -42,7 +42,7 @@ export class GameClient {
     throw new GameError('CREDENTIALS_MISSING', 'Передайте путь к файлу игрока через --credentials. Проверьте server и gameId.');
   }
 
-  async request(path, method = 'GET', body, token, signal, accept = 'application/json', gameId) {
+  async request(path, method = 'GET', body, token, signal, accept = 'application/json', gameId, retries=2) {
     const headers = { Accept: accept };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (gameId) headers['X-Game-Id'] = gameId;
@@ -57,6 +57,10 @@ export class GameClient {
       if (!result.ok) {
         const detail = await result.json().catch(() => null);
         const code = /^[A-Z_]{1,48}$/.test(detail?.error || '') ? detail.error : 'HTTP_' + result.status;
+        if (result.status===429 && code==='ORDER_RATE_LIMIT' && retries>0 && Number.isFinite(detail.retryAfterMs)) {
+          await new Promise(resolve=>setTimeout(resolve,Math.min(1100,Math.max(1,detail.retryAfterMs))+5));
+          return this.request(path,method,body,token,signal,accept,gameId,retries-1);
+        }
         throw new GameError(code, 'Игровой сервер вернул HTTP ' + result.status + '.', result.status);
       }
       if (accept === 'image/jpeg') {
@@ -71,12 +75,12 @@ export class GameClient {
     }
   }
 
-  async create(mission, signal) {
-    return this.save(await this.request('games', 'POST', {mode:'campaign', campaign:{mission}}, undefined, signal));
+  async create(mission, signal, names={}) {
+    return this.save(await this.request('games', 'POST', {mode:'campaign', campaign:{mission},...names}, undefined, signal));
   }
 
-  async createMatch(mode, publicRoom, debug, signal) {
-    return this.save(await this.request('games','POST',{mode,publicRoom:debug ? false : publicRoom,debug},undefined,signal));
+  async createMatch(mode, publicRoom, debug, signal, names={}) {
+    return this.save(await this.request('games','POST',{mode,publicRoom:debug ? false : publicRoom,debug,...names},undefined,signal));
   }
 
   async joinMatch(gameId, signal) {
@@ -116,11 +120,11 @@ export class GameClient {
     return {left:true};
   }
 
-  async save({gameId,token,team,roomCode,observationCode,mission,role}) {
+  async save({gameId,token,team,controlCode,roomCode,observationCode,mission,role}) {
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(gameId) || typeof token !== 'string' || !token) {
       throw new GameError('GAME_RESPONSE', 'Ответ создания игры не содержит действительной пары gameId и token.');
     }
-    const room = {...(team ? {team} : {}), ...(roomCode ? {roomCode} : {}), ...(mission ? {mission} : {}), ...(observationCode ? {observationCode} : {}), ...(role ? {role} : {})};
+    const room = {...(controlCode ? {controlCode} : {}), ...(team ? {team} : {}), ...(roomCode ? {roomCode} : {}), ...(mission ? {mission} : {}), ...(observationCode ? {observationCode} : {}), ...(role ? {role} : {})};
     this.sessions.set(gameId, token);
     if (roomCode) this.roomCodes.set(roomCode, gameId);
     const temporary = join(this.folder, randomUUID() + '.tmp');

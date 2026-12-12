@@ -73,7 +73,7 @@ function register(name, description, fields, run, readOnly = false) {
   });
 }
 async function invite(room, role) {
-  const code = role === 'OBSERVER' ? room.observationCode : room.roomCode;
+  const code = role === 'OBSERVER' ? room.observationCode : role === 'CONTROL' ? room.controlCode : room.roomCode;
   if (!/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/.test(code ?? '')) return room;
   const url = game.origin === publicOrigin ? publicOrigin + '/join/#' + code : undefined;
   const invitation = {code, role, server:game.origin, ...(url ? {url} : {})};
@@ -86,12 +86,29 @@ async function invite(room, role) {
 }
 const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
+const lobbyNames={roomName:z.string().trim().min(1).max(48).optional(),playerName:z.string().trim().max(32).optional()};
+register('room_maps','Схемы карт для выбора сценария. Ключи соответствуют mission.',{},(_,s)=>game.request('public/maps','GET',undefined,undefined,s),true);
+register('setup_room','В комнате с lobby каждый управляющий подтверждает ready. Владелец меняет roomName, первый игрок стороны выбирает position от 1 до числа баз, 0 для случайной. Меняйте одно поле за вызов.',
+  {gameId:id,roomName:lobbyNames.roomName,ready:z.boolean().optional(),position:z.number().int().min(0).max(4).optional()},
+  async ({gameId,...action},s)=>{await game.player(gameId,'/rooms/setup','POST',action,s);return {updated:true};});
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
-register('create_game','Создать отдельную учебную игру. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission}, async ({mission},s) => invite(await game.create(mission,s),'OBSERVER'));
-register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Сразу покажите игроку код комнаты и PNG QR.',
-  {mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),debug:z.boolean().optional()},
-  async ({mode,publicRoom,debug},s)=>invite(await game.createMatch(mode,publicRoom,debug,s),'PLAYER'));
-register('start_match','Создатель запускает FFA при 2–4 занятых местах. Сверьте list_slots, запросите старт по команде игрока и проверьте фазу через get_game.',
+register('create_game','Создать учебную игру. С roomName начнётся ожидание готовности, без него миссия запустится сразу. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission,...lobbyNames}, async ({mission,...names},s) => invite(await game.create(mission,s,names),'OBSERVER'));
+register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). С roomName нужны готовность и ручной старт. debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Сразу покажите игроку код своей стороны и PNG QR. Для отдельного соперника используйте room_invitation с OPPONENT.',
+  {...lobbyNames,mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),debug:z.boolean().optional()},
+  async ({mode,publicRoom,debug,...names},s)=>invite(await game.createMatch(mode,publicRoom,debug,s,names),'CONTROL'));
+register('room_invitation','Показать 8-символьный код и PNG QR. CONTROL присоединяет к вашей стороне, OBSERVER открывает её обзор, OPPONENT занимает свободную сторону. Наблюдателю доступен только OBSERVER.',
+  {gameId:id,role:z.enum(['CONTROL','OBSERVER','OPPONENT'])},async ({gameId,role},s)=>{
+    const {invitations,slots,preview}=await game.player(gameId,'/rooms/slots','GET',undefined,s);
+    if (role==='OPPONENT' && (!preview || !slots.some(slot=>!slot.occupied))) throw new GameError('INVITATION_UNAVAILABLE','Для соперника нет свободной стороны в лобби.');
+    const code=invitations?.[{CONTROL:'controlCode',OBSERVER:'observationCode',OPPONENT:'roomCode'}[role]];
+    if (!code) throw new GameError('INVITATION_UNAVAILABLE','Для этой роли приглашение недоступно.');
+    return invite({gameId,[{CONTROL:'controlCode',OBSERVER:'observationCode',OPPONENT:'roomCode'}[role]]:code},role);
+  },true);
+register('latest_photo','Посмотреть последний сделанный стороной снимок. Новый снимок не создаётся.',{gameId:id},async ({gameId},s)=>{
+  const photo=await game.player(gameId,'/camera/photo','GET',undefined,s,'image/jpeg');
+  return {...photo,available:!!photo.jpeg};
+},true);
+register('start_match','Владелец запускает именованную комнату после готовности всех управляющих. Для PvP нужны две стороны. Прежний FFA запускается при 2–4 занятых местах. Сверьте list_slots, запросите старт по команде игрока и проверьте фазу через get_game.',
   {gameId:id},async ({gameId},s)=>{await game.player(gameId,'/rooms/start','POST',undefined,s);return {started:true};});
 register('join_match','Занять свободное место в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
   {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
@@ -108,7 +125,7 @@ register('leave_room','Выйти из комнаты по прямому ука
   {gameId:id},({gameId},s)=>game.leaveRoom(gameId,s));
 register('release_slot','Освободить единственное место управления в кампании и перейти в наблюдение. Вызывается по команде игрока.',{gameId:id},
   ({gameId},s)=>game.releaseSlot(gameId,s));
-register('list_locators','Получить адреса работающих локаторов в радиусе главной базы.',{gameId:id},
+register('list_locators','Получить адреса работающих локаторов в радиусе главного центра и адрес base встроенного локатора. base принимает запросы на чтение обзора и осмотр видимых дронов.',{gameId:id},
   ({gameId},s) => game.player(gameId,'/locators','GET',undefined,s), true);
 register('next_mission','Запросить переход после победы в той же комнате. Передайте fromMission из objectives[0].id. При повторе запроса комната остаётся на следующей миссии.',
   {gameId:id, fromMission:mission}, async ({gameId,fromMission},signal) => {
@@ -116,6 +133,12 @@ register('next_mission','Запросить переход после побед
     return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
+register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. all читает всю сторону, radio включает обычную связь и постоянную зону главного центра (base), ws получает следующий кадр скоростных маршрутов. Радиус обзора летающего локатора растёт с высотой. Доступно наблюдателю.',
+  {gameId:id,channel:z.enum(['all','radio','ws']).default('all')},({gameId,channel},s)=>channel==='ws'?wave(game,'side',{gameId},s):
+      game.player(gameId,'/locators/observations'+(channel==='radio'?'?channel=RADIO':''),'GET',undefined,s),true);
+register('inspect_drones','Прочитать полное состояние видимых дронов через указанный локатор. installedParts содержит состояние каждой детали. Только свои дроны имеют orders.available, current и queue. Пропущенный ID не виден.',{
+  ...drone,unitIds:z.array(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)).min(1).max(64)
+},({gameId,unitId,unitIds},s)=>game.player(gameId,locatorPath(unitId)+'/drones/query','POST',{unitIds},s),true);
 register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. В FFA model.parts перечисляет видимые установленные детали, включая повторные экземпляры. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
 register('report_locator','Передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},

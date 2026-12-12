@@ -57,7 +57,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-   assert.equal(tools.length,29);
+  assert.equal(tools.length,35);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -90,8 +90,11 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   const game = await ok(mcp,'get_game',{gameId:recon});
   assert.equal(game.phase,'RUNNING');
   assert.ok(!('state' in game) && !('units' in game));
-  assert.deepEqual((await ok(mcp,'list_locators',{gameId:recon})).locators,['scout']);
+  assert.deepEqual((await ok(mcp,'list_locators',{gameId:recon})).locators,['scout','base']);
   const {x,y} = (await ok(mcp,'scan_locator',{gameId:recon,unitId:'scout'})).locator.position;
+  const inspection=await ok(mcp,'inspect_drones',{gameId:recon,unitId:'scout',unitIds:['scout','unknown']});
+  assert.deepEqual(inspection.drones.map(d=>d.unitId),['scout']);
+  assert.ok(inspection.drones[0].installedParts.length>0 && inspection.drones[0].orders.available.includes('GO'));
   const {orderId} = await ok(mcp,'send_order',{gameId:recon,unitId:'scout',order:{type:'GO',target:{x:x+2,y}}});
   let outcome;
   for (let n=0;n<50;n++) {
@@ -141,7 +144,7 @@ test('create and join an artifact match with separate team credentials', {skip:!
   const created = await call(blue,'create_match',{publicRoom:true});
   assert.ok(!created.isError);
   const {gameId,team,roomCode} = created.structuredContent;
-  checkInvitation(created, server, roomCode, 'PLAYER');
+  checkInvitation(created, server, created.structuredContent.controlCode, 'CONTROL');
   assert.equal(team,'BLUE');
   assert.equal((await ok(blue,'get_game',{gameId})).phase,'WAITING');
   assert.deepEqual((await ok(blue,'list_slots',{gameId})).slots,[{id:'BLUE',occupied:true},{id:'RED',occupied:false}]);
@@ -181,15 +184,71 @@ test('create and join an artifact match with separate team credentials', {skip:!
   assert.ok((await ok(observer,'scan_locator',{gameId,unitId:'blue-scout'})).objects.some(item=>item.id===signal.id));
   const {x,y} = signal.position;
   await order('blue-collector',{type:'GO',target:{x:16,y}},'ARRIVED');
-  await order('blue-collector',{type:'GO',target:{x:x-1.9,y}},'ARRIVED');
+  const {drones:[collector]} = await ok(blue,'inspect_drones',{gameId,unitId:'blue-scout',unitIds:['blue-collector']});
+  const clearance = collector.dimensions.lengthMeters/2 + signal.radiusMeters + 0.3;
+  await order('blue-collector',{type:'GO',target:{x:x-clearance,y}},'ARRIVED');
+  await order('blue-collector',{type:'FACE_PILE',pileId},'DONE');
   await order('blue-collector',{type:'TAKE',pileId},'DONE');
   await order('blue-collector',{type:'PUT_CARGO'},'DONE');
   assert.ok((await blueView()).objects.some(item=>item.id==='artifact:unit:blue-collector'));
-  await order('blue-collector',{type:'GO',target:{x:16,y}},'ARRIVED');
-  await order('blue-collector',{type:'GO',target:{x:16,y:24}},'ARRIVED');
+  await order('blue-collector',{type:'GO',target:{x:21,y}},'ARRIVED');
+  await order('blue-collector',{type:'GO',target:{x:21,y:24}},'ARRIVED');
+  await order('blue-collector',{type:'GO',target:{x:16.75,y:24}},'ARRIVED');
   await order('blue-collector',{type:'UNLOAD'},'ARTIFACT_DELIVERED');
   assert.equal((await ok(blue,'get_game',{gameId})).winner,'BLUE');
   assert.equal((await ok(red,'get_game',{gameId})).phase,'FAILED');
+});
+
+test('shared side observes the same sensors, with independent HTTP and WaveSpeedlink command budgets', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const origin=process.env.W22_TEST_SERVER;
+  const request=(method,path,cred,body)=>fetch(origin+'/api/v2'+path,{method,headers:{'Content-Type':'application/json',
+    ...(cred?{'X-Game-Id':cred.gameId,Authorization:'Bearer '+cred.token}:{})},body:body&&JSON.stringify(body)});
+  const host=await (await request('POST','/games',null,{mode:'campaign',campaign:{mission:'wave-speedlink'}})).json();
+  const join=async code=>(await request('POST','/rooms/join',null,{roomCode:code,requestId:crypto.randomUUID()})).json();
+  const mate=await join(host.controlCode), viewer=await join(host.observationCode);
+  t.after(async()=>{for(const who of [mate,host])await request('DELETE','/rooms/membership',who);});
+  const roster=await (await request('GET','/rooms/slots',viewer)).json();
+  assert.equal(roster.players.length,2);
+  assert.deepEqual(Object.keys(roster.invitations),['observationCode']);
+  const observe=async c=>(await (await request('GET','/locators/observations',c)).json()).observations;
+  const playerGroups=await observe(host), spectatorGroups=await observe(viewer);
+  assert.deepEqual(playerGroups.map(g=>g.view.locator.id),spectatorGroups.map(g=>g.view.locator.id));
+  const base=playerGroups.find(g=>g.view.locator.id==='base');
+  assert.equal(base?.view.locator.sightRadiusMeters,16);
+  assert.equal(base.channel,'RADIO');
+  assert(!base.view.units.some(unit=>unit.id==='base'));
+  const scout=playerGroups.find(g=>g.channel==='WAVE');
+  assert.ok(scout?.drones.some(d=>d.unitId==='pursuer'));
+  const path='/units/pursuer/orders';
+  const target={...scout.view.locator.position,x:scout.view.locator.position.x+2};
+  assert.equal((await request('POST',path,host,{type:'GO',target})).status,202);
+  const fast=await request('DELETE',path,mate);
+  assert.equal(fast.status,429);
+  const wait=(await fast.json()).retryAfterMs;assert.ok(wait>0&&wait<=1000);
+  assert.equal((await request('DELETE',path,viewer)).status,401);
+  async function connect(c){
+    const socket=new WebSocket(origin.replace(/^http/,'ws')+'/api/v2/speedlink','w22ndc.v3.text');
+    let packets=[],listeners=[];
+    socket.onmessage=e=>{const p=JSON.parse(e.data);const index=listeners.findIndex(l=>l.match(p));if(index<0)packets.push(p);else listeners.splice(index,1)[0].done(p);};
+    const receive=match=>new Promise((resolve,reject)=>{
+      const i=packets.findIndex(match);if(i>=0)return resolve(packets.splice(i,1)[0]);
+      const timer=setTimeout(()=>reject(Error('missing WaveSpeedlink frame')),4000);
+      listeners.push({match,done:p=>{clearTimeout(timer);resolve(p);}});
+    });
+    t.after(()=>socket.close());
+    await new Promise((ok,fail)=>{socket.onopen=ok;socket.onerror=fail;});
+    const send=p=>socket.send(JSON.stringify(p));
+    send([1,1,c.token,crypto.randomUUID(),c.gameId]);await receive(p=>p[0]===2);
+    return {send,receive};
+  }
+  const stream=await connect(viewer);
+  stream.send([69,2]);const [,groups]=await stream.receive(p=>p[0]===70);
+  assert(groups.length && groups.every(g=>g.channel==='WAVE' && g.view.locator.id!=='base'));
+  stream.send([33,3,'pursuer']);assert.equal((await stream.receive(p=>p[0]===127))[2],5);
+  const pilot=await connect(mate);
+  pilot.send([33,20,'pursuer']);await pilot.receive(p=>p[0]===34&&p[1]===20);
+  pilot.send([33,21,'pursuer']);const rejected=await pilot.receive(p=>p[0]===127&&p[1]===21);
+  assert.equal(rejected[2],11);assert.ok(rejected[3]>0&&rejected[3]<=100);
 });
 
 test('campaign player transfers the only seat and keeps the map', {skip:!process.env.W22_TEST_SERVER}, async t => {
@@ -276,7 +335,7 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.equal((await ok(guest,'get_game',{gameId})).phase,'WAITING');
   assert.ok((await call(guest,'start_match',{gameId})).isError);
   assert.ok((await ok(host,'start_match',{gameId})).started);
-  assert.deepEqual((await ok(host,'list_locators',{gameId})).locators,['blue-scout']);
+  assert.deepEqual((await ok(host,'list_locators',{gameId})).locators,['blue-scout','base']);
   const view=await ok(host,'scan_locator',{gameId,unitId:'blue-scout'});
   assert.equal(view.arena.mapWidth,384);
   assert.equal(view.arena.units.length,2);
@@ -307,4 +366,17 @@ test('create, aim and read the private FFA debug stream through MCP', {skip:!pro
   const remote=await ok(guest,'camera_video',{gameId,debug:true,durationMs:250});
   assert.equal(remote.scene.unitId,'red-debug-scout');
   await ok(guest,'disconnect_center',{gameId});
+});
+
+test('named campaign waits for confirmation, then launches', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const host=await client(t,process.env.W22_TEST_SERVER,await localFolder(t));
+  const maps=await ok(host,'room_maps',{});
+  assert.equal(maps.ffa.bases.length,4);
+  const {gameId}=await ok(host,'create_game',{mission:'recon',playerName:'Pilot',roomName:'Lab'});
+  assert.equal((await ok(host,'list_slots',{gameId})).lobby.title,'Lab');
+  assert.equal((await ok(host,'get_game',{gameId})).phase,'WAITING');
+  await ok(host,'setup_room',{gameId,ready:true});
+  await ok(host,'start_match',{gameId});
+  assert.equal((await ok(host,'get_game',{gameId})).phase,'RUNNING');
+  await ok(host,'leave_room',{gameId});
 });

@@ -51,7 +51,9 @@ export async function wave(game, operation, input, signal) {
       finish(reject, new GameError(code, 'WaveSpeedlink: ' + code + '. Проверьте свежую телеметрию перед повтором.'));
     }
     const send = packet => socket.send(JSON.stringify(packet));
+    let rateRetries=0;
     function request() {
+      if (operation==='side') send([69,2]);
       if (operation === 'scan') send([67, 2, unitId]);
       if (operation === 'order') send(orderPacket(unitId, input.order));
       if (operation === 'cancel') send([33, 2, unitId]);
@@ -78,6 +80,12 @@ export async function wave(game, operation, input, signal) {
       if (done) return;
       try {
         const [code, id, ...args] = JSON.parse(event.data);
+        if (code===70 && operation==='side') return finish(resolve,{observations:id});
+        if (code===127 && args[0]===11 && id===2 && rateRetries++<2) {
+          stop=setTimeout(()=>{if(!done)request();},Math.min(150,Math.max(1,args[1]))+5);
+          return;
+        }
+        if (code===127 && args[0]===11) return fail('ORDER_RATE_LIMIT');
         if (code === 127) return fail(reasons[args[0]] || 'WS_ERROR');
         if (code === 2 && id === 1) return request();
         if (code === 68 && id === 2 && operation === 'scan') return finish(resolve, scanResult(...args));
