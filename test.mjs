@@ -26,7 +26,7 @@ const call = (mcp,name,args={}) => mcp.callTool({name,arguments:args});
 function checkInvitation(result, server, code, role) {
   const {invitation} = result.structuredContent;
   assert.deepEqual(invitation, {code, role, server, ...(server === 'https://w22ndc.sknt.ru' ?
-    {url:server + '/join/#' + code} : {})});
+    {url:server + '/mcp/' + {OBSERVER:'watch',CONTROL:'play',ROOM:'room',OPPONENT:'room'}[role] + '/' + code} : {})});
   assert.equal(result.structuredContent.token, undefined);
   const png = Buffer.from(result.content.find(item => item.mimeType === 'image/png').data, 'base64');
   assert.equal(png.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
@@ -58,6 +58,13 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
   assert.equal(tools.length,35);
+  for (const role of ['play','watch','room']) {
+    const result=await call(first,'join_room',{roomCode:'https://w22ndc.sknt.ru/mcp/'+role+'/ABCDEFGH'});
+    assert.equal(result.structuredContent.error,'SERVER_MISMATCH');
+  }
+  for (const roomCode of ['https://example.org/mcp/play/ABCDEFGH','https://w22ndc.sknt.ru/mcp/play/ABCDEFGH?x','ABC00000','ABCDEFGH/'])
+    assert.ok((await call(first,'join_room',{roomCode})).isError);
+  assert.deepEqual(paths,[]);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object'));
   const created = await ok(first,'create_game',{mission:'recon'});
   assert.deepEqual(created,{gameId:id,persisted:true});
@@ -379,4 +386,35 @@ test('named campaign waits for confirmation, then launches', {skip:!process.env.
   await ok(host,'start_match',{gameId});
   assert.equal((await ok(host,'get_game',{gameId})).phase,'RUNNING');
   await ok(host,'leave_room',{gameId});
+});
+
+test('invitation HTML joins the intended seat without a browser', {
+  skip:!process.env.W22_TEST_SERVER || !process.env.W22_TEST_PORTAL
+}, async t => {
+  const server=process.env.W22_TEST_SERVER;
+  const portal=new URL(process.env.W22_TEST_PORTAL);
+  assert.equal(portal.hostname,'127.0.0.1');
+  const host=await client(t,server,await localFolder(t));
+  const {gameId,team}=await ok(host,'create_match',{mode:'ffa',roomName:'Invitation',publicRoom:false});
+  for (const [role,path] of [['OBSERVER','watch'],['CONTROL','play'],['ROOM','room']]) {
+    const result=await call(host,'room_invitation',{gameId,role});
+    const {invitation}=result.structuredContent;
+    assert.equal(invitation.role,role);
+    const before=await ok(host,'list_slots',{gameId});
+    const page=await fetch(new URL('/mcp/'+path+'/'+invitation.code,portal));
+    assert.equal(page.status,200);
+    assert.match(page.headers.get('cache-control'),/no-store/);
+    const html=await page.text();
+    const args=JSON.parse(html.match(/join_room (\{[^}]+\})/)[1]);
+    assert.equal(args.roomCode,invitation.code);
+    assert.deepEqual((await ok(host,'list_slots',{gameId})).players,before.players);
+    const agent=await client(t,server,await localFolder(t));
+    const joined=await ok(agent,'join_room',args);
+    assert.equal(joined.gameId,gameId);
+    assert.equal(joined.role,role==='OBSERVER'?'OBSERVER':'PLAYER');
+    if(role==='CONTROL')assert.equal(joined.team,team);
+    if(role==='ROOM')assert.notEqual(joined.team,team);
+    assert.equal((await ok(agent,'get_game',{gameId})).phase,'WAITING');
+    await ok(agent,'list_slots',{gameId});
+  }
 });

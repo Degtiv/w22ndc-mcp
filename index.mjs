@@ -36,7 +36,7 @@ if (values['list-tools']) {
 const game = new GameClient(values.server, resolve(values['session-dir']), values.credentials && resolve(values.credentials));
 const video = new CameraVideo(game);
 const mcp = new McpServer({name:pkg.name, version}, {
-  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты сразу покажите человеку invitation.code для веб-клиента и приложите возвращённое PNG-изображение QR для Android. Укажите роль из invitation.role; для отдельного сервера сообщите invitation.server.'
+  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты сразу покажите человеку invitation.code для веб-клиента и приложите возвращённое PNG-изображение QR для Android. Укажите роль из invitation.role и передайте invitation.url, если есть. для отдельного сервера сообщите invitation.server.'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
 const unit = z.string().min(1).max(64).describe('Адрес локатора из list_locators или идентификатор дрона из наблюдения локатора.');
@@ -75,7 +75,8 @@ function register(name, description, fields, run, readOnly = false) {
 async function invite(room, role) {
   const code = role === 'OBSERVER' ? room.observationCode : role === 'CONTROL' ? room.controlCode : room.roomCode;
   if (!/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/.test(code ?? '')) return room;
-  const url = game.origin === publicOrigin ? publicOrigin + '/join/#' + code : undefined;
+  const path = {OBSERVER:'watch', CONTROL:'play', ROOM:'room', OPPONENT:'room'}[role];
+  const url = game.origin === publicOrigin ? publicOrigin + '/mcp/' + path + '/' + code : undefined;
   const invitation = {code, role, server:game.origin, ...(url ? {url} : {})};
   try {
     const png = await QRCode.toBuffer(url ?? code, {width:320, margin:4, errorCorrectionLevel:'M'});
@@ -93,16 +94,17 @@ register('setup_room','В комнате с lobby каждый управляю�
   async ({gameId,...action},s)=>{await game.player(gameId,'/rooms/setup','POST',action,s);return {updated:true};});
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать учебную игру. С roomName начнётся ожидание готовности, без него миссия запустится сразу. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission,...lobbyNames}, async ({mission,...names},s) => invite(await game.create(mission,s,names),'OBSERVER'));
-register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). С roomName нужны готовность и ручной старт. debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Сразу покажите игроку код своей стороны и PNG QR. Для отдельного соперника используйте room_invitation с OPPONENT.',
+register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). С roomName нужны готовность и ручной старт. debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Сразу покажите игроку код своей стороны и PNG QR. Для входа на свободное место используйте room_invitation с ROOM.',
   {...lobbyNames,mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),debug:z.boolean().optional()},
   async ({mode,publicRoom,debug,...names},s)=>invite(await game.createMatch(mode,publicRoom,debug,s,names),'CONTROL'));
-register('room_invitation','Показать 8-символьный код и PNG QR. CONTROL присоединяет к вашей стороне, OBSERVER открывает её обзор, OPPONENT занимает свободную сторону. Наблюдателю доступен только OBSERVER.',
-  {gameId:id,role:z.enum(['CONTROL','OBSERVER','OPPONENT'])},async ({gameId,role},s)=>{
+register('room_invitation','Показать 8-символьный код и PNG QR. CONTROL присоединяет к вашей стороне, OBSERVER открывает её обзор, ROOM даёт вход на свободное место в комнате. Наблюдателю доступен только OBSERVER.',
+  {gameId:id,role:z.enum(['CONTROL','OBSERVER','ROOM','OPPONENT'])},async ({gameId,role},s)=>{
     const {invitations,slots,preview}=await game.player(gameId,'/rooms/slots','GET',undefined,s);
-    if (role==='OPPONENT' && (!preview || !slots.some(slot=>!slot.occupied))) throw new GameError('INVITATION_UNAVAILABLE','Для соперника нет свободной стороны в лобби.');
-    const code=invitations?.[{CONTROL:'controlCode',OBSERVER:'observationCode',OPPONENT:'roomCode'}[role]];
+    if ((role==='ROOM'||role==='OPPONENT') && (!preview || !slots.some(slot=>!slot.occupied))) throw new GameError('INVITATION_UNAVAILABLE','В комнате нет свободного места.');
+    const field={CONTROL:'controlCode',OBSERVER:'observationCode',ROOM:'roomCode',OPPONENT:'roomCode'}[role];
+    const code=invitations?.[field];
     if (!code) throw new GameError('INVITATION_UNAVAILABLE','Для этой роли приглашение недоступно.');
-    return invite({gameId,[{CONTROL:'controlCode',OBSERVER:'observationCode',OPPONENT:'roomCode'}[role]]:code},role);
+    return invite({gameId,[field]:code},role);
   },true);
 register('latest_photo','Посмотреть последний сделанный стороной снимок. Новый снимок не создаётся.',{gameId:id},async ({gameId},s)=>{
   const photo=await game.player(gameId,'/camera/photo','GET',undefined,s,'image/jpeg');
@@ -112,8 +114,14 @@ register('start_match','Владелец запускает именованну
   {gameId:id},async ({gameId},s)=>{await game.player(gameId,'/rooms/start','POST',undefined,s);return {started:true};});
 register('join_match','Занять свободное место в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
   {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
-register('join_room','Войти по ключу из восьми символов. Ключ игрока занимает свободный слот. Ключ наблюдателя даёт чтение карты без управления.',
-  {roomCode:z.string().trim().toUpperCase().regex(/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/)}, ({roomCode},s) => game.joinCode(roomCode,s));
+register('join_room','Войти по ключу или ссылке W22NDC. По результату проверьте role, затем get_game и list_slots с полученным gameId.',
+  {roomCode:z.string().trim().regex(/^(?:[23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjklmnpqrstuvwxyz]{8}|https:\/\/w22ndc\.sknt\.ru\/(?:mcp\/(?:(?:watch|play|room)\/)?|join\/#)[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}\/?)$/)},
+  ({roomCode},s) => {
+    if (roomCode.startsWith('https:') && game.origin !== publicOrigin)
+      throw new GameError('SERVER_MISMATCH','Ссылка ведёт на публичный сервер W22NDC. Проверьте адрес адаптера.');
+    const code=roomCode.replace(/\/$/,'').slice(-8).toUpperCase();
+    return game.joinCode(code,s);
+  });
 const view = ({gameId},s) => game.player(gameId,'/session','GET',undefined,s);
 register('connect_game','Проверить полномочия сохранённой сессии и получить её фазу и задачи.',{gameId:id}, view, true);
 register('get_game','Получить фазу и цели сессии. Обзор и связь запрашиваются через локаторы.',{gameId:id}, view, true);
