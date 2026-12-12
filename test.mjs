@@ -57,7 +57,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,35);
+  assert.equal(tools.length,38);
   for (const role of ['play','watch','room']) {
     const result=await call(first,'join_room',{roomCode:'https://w22ndc.sknt.ru/mcp/'+role+'/ABCDEFGH'});
     assert.equal(result.structuredContent.error,'SERVER_MISMATCH');
@@ -112,6 +112,15 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   assert.equal(outcome?.orderId,orderId);
   assert.equal(outcome.outcome,'ARRIVED');
   assert.ok(Array.isArray((await ok(mcp,'scan_locator',{gameId:recon,unitId:'scout'})).objects));
+  assert.ok((await ok(mcp,'get_field',{gameId:recon})).piles.length);
+  const target={gameId:recon,unitId:'scout'};
+  const plan=await ok(mcp,'send_order',{...target,order:{type:'GO',target:{x:x+17,y:y+30}}});
+  const queue=await ok(mcp,'get_queue',target);
+  assert.ok([queue.current,...queue.queue].some(o=>o?.id===plan.orderId));
+  assert.ok((await ok(mcp,'edit_queue',{...target,edit:{action:'CLEAR'}})).updated);
+  const empty=await ok(mcp,'get_queue',target);
+  assert.equal(empty.current,null);
+  assert.deepEqual(empty.queue,[]);
   const assembly = await session('assembly');
   assert.ok((await ok(mcp,'workshop_action',{gameId:assembly,action:{type:'DEPLOY_COLLECTOR'}})).orderId);
   const chase = await session('wave-speedlink');

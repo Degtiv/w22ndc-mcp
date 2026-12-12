@@ -144,6 +144,17 @@ const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
 register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. all читает всю сторону, radio включает обычную связь и постоянную зону главного центра (base), ws получает следующий кадр скоростных маршрутов. Радиус обзора летающего локатора растёт с высотой. Доступно наблюдателю.',
   {gameId:id,channel:z.enum(['all','radio','ws']).default('all')},({gameId,channel},s)=>channel==='ws'?wave(game,'side',{gameId},s):
       game.player(gameId,'/locators/observations'+(channel==='radio'?'?channel=RADIO':''),'GET',undefined,s),true);
+register('get_field','Исходный рельеф, границы, препятствия, позиции куч при старте и свой цех сборки. Положение и содержимое куч в текущий момент проверяйте через локаторы.',{gameId:id},
+  (a,s)=>game.player(a.gameId,'/field','GET',undefined,s),true);
+const queueTarget={gameId:id,unitId:z.string().min(1).max(64).describe('ID своего дрона или workshop для цеха сборки.')};
+register('get_queue','Текущий приказ и очередь своего дрона или цеха. Для правок используйте идентификаторы приказов из current и queue.',queueTarget,
+  (a,s)=>game.player(a.gameId,route(a.unitId,'/queue'),'GET',undefined,s),true);
+const queuedId=z.number().int().positive();
+register('edit_queue','Удалить один приказ, обменять два приказа местами или очистить очередь вместе с текущим приказом. Если приказ уже завершён, перечитайте очередь.',{...queueTarget,edit:z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('REMOVE'),orderId:queuedId}),
+  z.strictObject({action:z.literal('SWAP'),orderId:queuedId,otherId:queuedId}),
+  z.strictObject({action:z.literal('CLEAR')})
+])},async (a,s)=>{await game.player(a.gameId,route(a.unitId,'/queue'),'POST',a.edit,s);return {updated:true};});
 register('inspect_drones','Прочитать полное состояние видимых дронов через указанный локатор. installedParts содержит состояние каждой детали. Только свои дроны имеют orders.available, current и queue. Пропущенный ID не виден.',{
   ...drone,unitIds:z.array(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)).min(1).max(64)
 },({gameId,unitId,unitIds},s)=>game.player(gameId,locatorPath(unitId)+'/drones/query','POST',{unitIds},s),true);
@@ -164,7 +175,7 @@ register('cancel_orders','Отменить активный и ожидающи�
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
 });
-register('workshop_action','Вызов сборщика или сборка на базе. В FFA ASSEMBLE принимает ID совместимых деталей со склада, включая свой комплект. Чертежи служат примерами. Два работающих манипулятора дают сбор деталей, модуль локации даёт обзор. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
+register('workshop_action','Вызов сборщика или сборка в цехе рядом с главным центром. Для ASSEMBLE передайте ID одного корпуса и совместимых модулей со склада. Управляйте очередью цеха через unitId=workshop. Два работающих манипулятора дают сбор деталей, модуль локации даёт обзор. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
   z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
 ])}, (a,s) => game.player(a.gameId,'/workshop/actions','POST',a.action,s));
