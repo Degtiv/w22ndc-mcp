@@ -52,7 +52,8 @@ const order = z.discriminatedUnion('type', [
   z.strictObject({type:z.literal('TURN'), headingRadians:z.number()}),
   z.strictObject({type:z.literal('FACE_PILE'), pileId:pile.optional()}),
   ...['INSPECT','TAKE'].map(type => z.strictObject({type:z.literal(type), pileId:pile})),
-  ...['PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','REARM'].map(type => z.strictObject({type:z.literal(type)})),
+  z.strictObject({type:z.literal('DROP_CARGO'),partIds:z.array(z.string().min(1).max(96)).length(1)}),
+  ...['DISASSEMBLE','PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','REARM'].map(type => z.strictObject({type:z.literal(type)})),
   z.strictObject({type:z.literal('FIRE'), targetUnitId:unit.optional()}),
   z.strictObject({type:z.literal('REPAIR'), targetUnitId:unit, partIds:partIds.max(2)})
 ]);
@@ -175,7 +176,7 @@ register('cancel_orders','Отменить активный и ожидающи�
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
 });
-register('workshop_action','Вызов сборщика или сборка в цехе рядом с главным центром. Для ASSEMBLE передайте ID одного корпуса, модуля WaveSpeedlink и совместимых деталей со склада. Управляйте очередью цеха через unitId=workshop. Два работающих манипулятора дают сбор деталей, модуль локации даёт обзор. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
+register('workshop_action','Вызов сборщика или сборка в цехе рядом с главным центром. Для ASSEMBLE передайте ID одного корпуса, модуля WaveSpeedlink и совместимых деталей со склада. Управляйте очередью цеха через unitId=workshop. Один исправный манипулятор извлекает деталь за 3 с, два за 1 с. Износ замедляет работу. Разгружайтесь рядом с цехом. DROP_CARGO выкладывает одну деталь по partIds. DISASSEMBLE у цеха возвращает детали и груз. Освободите выход перед сборкой, проверьте workshop.blocking в FFA. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
   z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
 ])}, (a,s) => game.player(a.gameId,'/workshop/actions','POST',a.action,s));

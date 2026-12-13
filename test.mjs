@@ -123,6 +123,18 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   assert.deepEqual(empty.queue,[]);
   const assembly = await session('assembly');
   assert.ok((await ok(mcp,'workshop_action',{gameId:assembly,action:{type:'DEPLOY_COLLECTOR'}})).orderId);
+  const collector={gameId:assembly,unitId:'collector'};
+  const drop=await ok(mcp,'send_order',{...collector,transport:'ws',order:{type:'DROP_CARGO',partIds:['missing']}});
+  const dismantle=await ok(mcp,'send_order',{...collector,order:{type:'DISASSEMBLE'}});
+  for (const [result,expected] of [[drop,'PARTS_MISSING'],[dismantle,'DONE']]) {
+    let outcome;
+    for(let i=0;i<60&&!outcome;i++){
+      await new Promise(resolve=>setTimeout(resolve,125));
+      const response=await call(mcp,'get_order_outcome',{gameId:assembly,orderId:result.orderId});
+      if(!response.isError)outcome=response.structuredContent.outcome;
+    }
+    assert.equal(outcome,expected);
+  }
   const chase = await session('wave-speedlink');
   const drone = {gameId:chase,unitId:'pursuer'};
   const direct = await ok(mcp,'scan_locator',drone);
