@@ -133,7 +133,7 @@ register('leave_room','Выйти из комнаты по прямому ука
   {gameId:id},({gameId},s)=>game.leaveRoom(gameId,s));
 register('release_slot','Освободить единственное место управления в кампании и перейти в наблюдение. Вызывается по команде игрока.',{gameId:id},
   ({gameId},s)=>game.releaseSlot(gameId,s));
-register('list_locators','Получить адреса работающих локаторов в радиусе главного центра и адрес base встроенного локатора. base принимает запросы на чтение обзора и осмотр видимых дронов.',{gameId:id},
+register('list_locators','Получить адреса локаторов на связи с главным центром, включая ретрансляторы и адрес base встроенного локатора. base принимает запросы на чтение обзора и осмотр видимых дронов.',{gameId:id},
   ({gameId},s) => game.player(gameId,'/locators','GET',undefined,s), true);
 register('next_mission','Запросить переход после победы в той же комнате. Передайте fromMission из objectives[0].id. При повторе запроса комната остаётся на следующей миссии.',
   {gameId:id, fromMission:mission}, async ({gameId,fromMission},signal) => {
@@ -141,9 +141,9 @@ register('next_mission','Запросить переход после побед
     return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
-register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. all читает всю сторону, radio включает обычную связь и постоянную зону главного центра (base), ws получает следующий кадр скоростных маршрутов. Радиус обзора летающего локатора растёт с высотой. Доступно наблюдателю.',
-  {gameId:id,channel:z.enum(['all','radio','ws']).default('all')},({gameId,channel},s)=>channel==='ws'?wave(game,'side',{gameId},s):
-      game.player(gameId,'/locators/observations'+(channel==='radio'?'?channel=RADIO':''),'GET',undefined,s),true);
+register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. С первой миссии работает WaveSpeedlink. all получает снимок, ws ждёт следующий кадр. Прямая связь с центром или другим локатором возможна в пределах любого из двух радиусов. У кучи видна верхняя деталь top, после сканирования — contents. Радиус обзора летающего локатора растёт с высотой. Доступно наблюдателю.',
+  {gameId:id,channel:z.enum(['all','ws']).default('all')},({gameId,channel},s)=>channel==='ws'?wave(game,'side',{gameId},s):
+      game.player(gameId,'/locators/observations','GET',undefined,s),true);
 register('get_field','Исходный рельеф, границы, препятствия, позиции куч при старте и свой цех сборки. Положение и содержимое куч в текущий момент проверяйте через локаторы.',{gameId:id},
   (a,s)=>game.player(a.gameId,'/field','GET',undefined,s),true);
 const queueTarget={gameId:id,unitId:z.string().min(1).max(64).describe('ID своего дрона или workshop для цеха сборки.')};
@@ -160,12 +160,12 @@ register('inspect_drones','Прочитать полное состояние в
 },({gameId,unitId,unitIds},s)=>game.player(gameId,locatorPath(unitId)+'/drones/query','POST',{unitIds},s),true);
 register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. В FFA model.parts перечисляет видимые установленные детали, включая повторные экземпляры. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
-register('report_locator','Передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
+register('report_locator','Просканировать видимые кучи для своей стороны и передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
   (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,locatorPath(a.unitId)+'/report','POST',undefined,s));
 register('get_order_outcome','Прочитать сохранённый итог приказа по номеру и pileId, если приказ создал или изменил кучу. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
-register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В PvP FIRE может идти одновременно с GO. Высота полёта ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
+register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. Приказы одного дрона выполняются по очереди. Высота полёта ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
   (a,s) => {
     if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
     return wave(game,'order',a,s);
@@ -175,7 +175,7 @@ register('cancel_orders','Отменить активный и ожидающи�
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
 });
-register('workshop_action','Вызов сборщика или сборка в цехе рядом с главным центром. Для ASSEMBLE передайте ID одного корпуса и совместимых модулей со склада. Управляйте очередью цеха через unitId=workshop. Два работающих манипулятора дают сбор деталей, модуль локации даёт обзор. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
+register('workshop_action','Вызов сборщика или сборка в цехе рядом с главным центром. Для ASSEMBLE передайте ID одного корпуса, модуля WaveSpeedlink и совместимых деталей со склада. Управляйте очередью цеха через unitId=workshop. Два работающих манипулятора дают сбор деталей, модуль локации даёт обзор. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
   z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
 ])}, (a,s) => game.player(a.gameId,'/workshop/actions','POST',a.action,s));

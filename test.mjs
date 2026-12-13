@@ -231,9 +231,9 @@ test('shared side observes the same sensors, with independent HTTP and WaveSpeed
   assert.deepEqual(playerGroups.map(g=>g.view.locator.id),spectatorGroups.map(g=>g.view.locator.id));
   const base=playerGroups.find(g=>g.view.locator.id==='base');
   assert.equal(base?.view.locator.sightRadiusMeters,16);
-  assert.equal(base.channel,'RADIO');
+  assert.equal(base.channel,'WAVE');
   assert(!base.view.units.some(unit=>unit.id==='base'));
-  const scout=playerGroups.find(g=>g.channel==='WAVE');
+  const scout=playerGroups.find(g=>g.view.locator.id==='pursuer');
   assert.ok(scout?.drones.some(d=>d.unitId==='pursuer'));
   const path='/units/pursuer/orders';
   const target={...scout.view.locator.position,x:scout.view.locator.position.x+2};
@@ -259,7 +259,7 @@ test('shared side observes the same sensors, with independent HTTP and WaveSpeed
   }
   const stream=await connect(viewer);
   stream.send([69,2]);const [,groups]=await stream.receive(p=>p[0]===70);
-  assert(groups.length && groups.every(g=>g.channel==='WAVE' && g.view.locator.id!=='base'));
+  assert(groups.some(g=>g.view.locator.id==='base') && groups.every(g=>g.channel==='WAVE'));
   stream.send([33,3,'pursuer']);assert.equal((await stream.receive(p=>p[0]===127))[2],5);
   const pilot=await connect(mate);
   pilot.send([33,20,'pursuer']);await pilot.receive(p=>p[0]===34&&p[1]===20);
