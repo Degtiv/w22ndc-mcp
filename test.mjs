@@ -20,6 +20,11 @@ async function client(t, server, dir, credentials) {
   const mcp = new Client({name:'w22ndc-verification',version:'1'});
   await mcp.connect(new StdioClientTransport({command:process.execPath,args}));
   t.after(() => mcp.close());
+  const info = mcp.getServerVersion();
+  assert.equal(info.name, 'w22ndc-mcp');
+  assert.equal(info.title, 'W22NDC');
+  assert.equal(info.websiteUrl, 'https://w22ndc.sknt.ru/mcp/');
+  assert.deepEqual(info.icons, [{src:'https://w22ndc.sknt.ru/assets/chassis-mark.png', mimeType:'image/png', sizes:['192x192']}]);
   return mcp;
 }
 const call = (mcp,name,args={}) => mcp.callTool({name,arguments:args});

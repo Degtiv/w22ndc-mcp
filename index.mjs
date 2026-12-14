@@ -35,7 +35,11 @@ if (values['list-tools']) {
 }
 const game = new GameClient(values.server, resolve(values['session-dir']), values.credentials && resolve(values.credentials));
 const video = new CameraVideo(game);
-const mcp = new McpServer({name:pkg.name, version}, {
+const mcp = new McpServer({
+  name:pkg.name, version, title:'W22NDC',
+  websiteUrl:publicOrigin + '/mcp/',
+  icons:[{src:publicOrigin + '/assets/chassis-mark.png', mimeType:'image/png', sizes:['192x192']}]
+}, {
   instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты сразу покажите человеку invitation.code для веб-клиента и приложите возвращённое PNG-изображение QR для Android. Укажите роль из invitation.role и передайте invitation.url, если есть. для отдельного сервера сообщите invitation.server.'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
