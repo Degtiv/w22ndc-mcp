@@ -49,18 +49,30 @@ const mission = z.enum(missions);
 const channel = z.enum(['http','ws']).default('http').describe('ws требует работающий WaveSpeedlink у адресата.');
 const drone = {gameId:id, unitId:unit};
 const pile = z.number().int().positive();
-const partIds = z.array(z.string().min(1)).min(1);
+const partIds = z.array(z.string().trim().min(1).max(96)).min(1).max(32);
 const target = z.strictObject({x:z.number(), y:z.number(), z:z.number().min(0).max(120).optional()}).describe('Метры. +X на восток, +Y вниз. Без z сохраняется текущая высота.');
+const material=z.number().int().min(0).max(1_000_000);
+const partId=z.string().trim().min(1).max(96);
+const onePart=z.array(partId).length(1);
 const order = z.discriminatedUnion('type', [
   z.strictObject({type:z.literal('GO'), target}),
   z.strictObject({type:z.literal('TURN'), headingRadians:z.number()}),
   z.strictObject({type:z.literal('FACE_PILE'), pileId:pile.optional()}),
-  ...['INSPECT','TAKE'].map(type => z.strictObject({type:z.literal(type), pileId:pile})),
-  z.strictObject({type:z.literal('DROP_CARGO'),partIds:z.array(z.string().min(1).max(96)).length(1)}),
-  ...['DISASSEMBLE','PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','REARM'].map(type => z.strictObject({type:z.literal(type)})),
+  z.strictObject({type:z.literal('INSPECT'), pileId:pile}),
+  z.strictObject({type:z.literal('TAKE'), pileId:pile, partIds:onePart.optional()}),
+  ...['LOAD_ID','DROP_CARGO'].map(type => z.strictObject({type:z.literal(type),partIds:onePart})),
+  ...['DISASSEMBLE','PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','REARM','UNLOAD_RAW','FLARE','RELEASE','PULSE']
+    .map(type => z.strictObject({type:z.literal(type)})),
   z.strictObject({type:z.literal('FIRE'), targetUnitId:unit.optional()}),
-  z.strictObject({type:z.literal('REPAIR'), targetUnitId:unit, partIds:partIds.max(2)})
-]);
+  z.strictObject({type:z.literal('REPAIR'), targetUnitId:unit, partIds:partIds.max(2)}),
+  z.strictObject({type:z.literal('LOAD_RAW'),metal:material,electronics:material}),
+  z.strictObject({type:z.literal('HANDOFF'),targetUnitId:unit,partIds:onePart}),
+  z.strictObject({type:z.literal('PASS_RAW'),targetUnitId:unit,metal:material,electronics:material}),
+  z.strictObject({type:z.literal('PATCH'),targetUnitId:unit,points:z.number().int().positive().max(1_000_000).optional()}),
+  ...['TOUCH','SWAP_CPU'].map(type=>z.strictObject({type:z.literal(type),targetUnitId:unit})),
+  z.strictObject({type:z.literal('SERVICE'),partIds:onePart.optional()}),
+  z.strictObject({type:z.literal('SALVO'),target:z.strictObject({x:z.number(),y:z.number()})})
+]).refine(o=>o.metal===undefined||o.metal+o.electronics>0,'Нужен хотя бы один компонент.');
 function register(name, description, fields, run, readOnly = false) {
   mcp.registerTool(name, {description, inputSchema:z.strictObject(fields), annotations:{readOnlyHint:readOnly}}, async (args, {signal}) => {
     try {
@@ -146,9 +158,10 @@ register('next_mission','Запросить переход после побед
     return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
-register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. С первой миссии работает WaveSpeedlink. all получает снимок, ws ждёт следующий кадр. Прямая связь с центром или другим локатором возможна в пределах любого из двух радиусов. У кучи видна верхняя деталь top, после сканирования — contents. Радиус обзора летающего локатора растёт с высотой. Доступно наблюдателю.',
-  {gameId:id,channel:z.enum(['all','ws']).default('all')},({gameId,channel},s)=>channel==='ws'?wave(game,'side',{gameId},s):
-      game.player(gameId,'/locators/observations','GET',undefined,s),true);
+register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. С первой миссии работает WaveSpeedlink. all получает снимок, ws ждёт следующий кадр. Прямая связь с центром или другим локатором возможна в пределах любого из двух радиусов. У кучи видна верхняя деталь top, после сканирования — contents. Радиус обзора летающего локатора растёт с высотой. В FFA compact=true передаёт состав, склад и systems в одной группе на кадр. Объединяйте piles и drones по ID. Доступно наблюдателю.',
+  {gameId:id,channel:z.enum(['all','ws']).default('all'),compact:z.boolean().default(false)},
+  ({gameId,channel,compact},s)=>channel==='ws'?wave(game,'side',{gameId,compact},s):
+      game.player(gameId,'/locators/observations'+(compact?'?compact=true':''),'GET',undefined,s),true);
 register('get_field','Исходный рельеф, границы, препятствия, позиции куч при старте и свой цех сборки. Положение и содержимое куч в текущий момент проверяйте через локаторы.',{gameId:id},
   (a,s)=>game.player(a.gameId,'/field','GET',undefined,s),true);
 const queueTarget={gameId:id,unitId:z.string().min(1).max(64).describe('ID своего дрона или workshop для цеха сборки.')};
@@ -163,14 +176,14 @@ register('edit_queue','Удалить один приказ, обменять д
 register('inspect_drones','Прочитать полное состояние видимых дронов через указанный локатор. installedParts содержит состояние каждой детали. Только свои дроны имеют orders.available, current и queue. Пропущенный ID не виден.',{
   ...drone,unitIds:z.array(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)).min(1).max(64)
 },({gameId,unitId,unitIds},s)=>game.player(gameId,locatorPath(unitId)+'/drones/query','POST',{unitIds},s),true);
-register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. В FFA model.parts перечисляет видимые установленные детали, включая повторные экземпляры. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
+register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. В FFA model.parts перечисляет видимые установленные детали, включая повторные экземпляры. В arena.systems смотрите собственное оснащение, состояние цеха, предупреждения и контакты ПВО. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
 register('report_locator','Просканировать видимые кучи для своей стороны и передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
   (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,locatorPath(a.unitId)+'/report','POST',undefined,s));
 register('get_order_outcome','Прочитать сохранённый итог приказа по номеру и pileId, если приказ создал или изменил кучу. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
-register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. Приказы одного дрона выполняются по очереди. Высота полёта ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
+register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В FFA для TAKE можно указать один осмотренный ID. LOAD_RAW и PASS_RAW требуют metal и electronics. PATCH выполняет дрон с мультитулом. FLARE, RELEASE, SALVO и TOUCH срабатывают без ожидания очереди. Высота полёта ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
   (a,s) => {
     if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
     return wave(game,'order',a,s);
@@ -180,10 +193,29 @@ register('cancel_orders','Отменить активный и ожидающи�
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
 });
-register('workshop_action','Вызов сборщика или сборка в цехе рядом с главным центром. Для ASSEMBLE передайте ID одного корпуса, модуля WaveSpeedlink и совместимых деталей со склада. Управляйте очередью цеха через unitId=workshop. Один исправный манипулятор извлекает деталь за 3 с, два за 1 с. Износ замедляет работу. Разгружайтесь рядом с цехом. DROP_CARGO выкладывает одну деталь по partIds. DISASSEMBLE у цеха возвращает детали и груз. Освободите выход перед сборкой, проверьте workshop.blocking в FFA. Сверьте arena.workshop.tier и upgrades из scan_locator. UNLOAD устанавливает улучшения по порядку. Недостаточный уровень цеха даёт UPGRADE_REQUIRED. Возвращает orderId операции мастерской.',{gameId:id, action:z.discriminatedUnion('type',[
-  z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
-  z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}), z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()})
-])}, (a,s) => game.player(a.gameId,'/workshop/actions','POST',a.action,s));
+register('ffa_economy','Цены 39 видов деталей FFA. price.m и price.e задают стоимость в металле и электронике. cut и make указаны в тиках по 1/60 с. Для unique нужен сохранённый оригинал того же вида. Фактический возврат каждой детали смотрите в arena.workshop.stock[].recovery.',{},
+  (_,s)=>game.request('public/ffa/economy','GET',undefined,undefined,s),true);
+const workshopChannel=z.enum(['http','ws']).default('http').describe('В FFA для ASSEMBLE и новых действий доступны оба канала. В кампании и для ASSEMBLE_COLLECTOR используйте http.');
+register('workshop_action','В цехе ASSEMBLE резервирует конкретные ID. В FFA передайте семь ID для EXTEND или INSTALL_RECYCLER. RECYCLE принимает один ID, FABRICATE один ключ из ffa_economy. Запрашивайте итог по orderId. В arena.systems.shop видны параллельные линии, запасы и переработка. При занятом выходе готовая сборка ждёт. Освободите workshop.blocking или отмените резерв.',
+  {gameId:id,transport:workshopChannel,action:z.discriminatedUnion('type',[
+    z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
+    z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}),
+    z.strictObject({type:z.literal('ASSEMBLE'),partIds:partIds.optional()}),
+    ...['EXTEND','INSTALL_RECYCLER'].map(type=>z.strictObject({type:z.literal(type),partIds:z.array(partId).length(7)})),
+    z.strictObject({type:z.literal('RECYCLE'),partIds:onePart}),
+    z.strictObject({type:z.literal('FABRICATE'),partIds:onePart.describe('Один ключ вида детали, например cpu.')})
+  ])}, (a,s) => {
+    if (a.transport==='http') return game.player(a.gameId,'/workshop/actions','POST',a.action,s);
+    if (!a.action.partIds || ['DEPLOY_COLLECTOR','ASSEMBLE_COLLECTOR'].includes(a.action.type))
+      throw new GameError('INVALID_ORDER','Для этой команды выберите http. Сборка FFA требует ID деталей.');
+    return wave(game,'workshop',a,s);
+  });
+register('cancel_workshop','Отменить одну активную или ожидающую операцию цеха FFA по её orderId. Возвращает зарезервированные детали либо материал и право восстановления редкой детали.',
+  {gameId:id,orderId:queuedId,transport:workshopChannel},async(a,s)=>{
+    if (a.transport==='ws') return wave(game,'cancelWorkshop',a,s);
+    await game.player(a.gameId,'/workshop/actions/'+a.orderId,'DELETE',undefined,s);
+    return {cancelled:true};
+  });
 register('speedlink_snapshot','Один полный снимок доступных групп WaveSpeedlink, без захвата управления. Строки протокола содержат сантиметры.',{
   ...drone, mask:z.number().int().min(1).max(127).default(71)
 }, (a,s) => wave(game,'snapshot',a,s), true);

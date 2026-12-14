@@ -24,7 +24,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/player"
           cd "$RUNNER_TEMP/player"
-          base="https://github.com/Degtiv/w22ndc-mcp/releases/download/$RELEASE_TAG"
+          base="https://github.com/degtech-official/w22ndc-mcp/releases/download/$RELEASE_TAG"
           curl -fsSLO "$base/w22ndc-mcp.mjs"
           curl -fsSLO "$base/SHA256SUMS"
           sha256sum --check SHA256SUMS

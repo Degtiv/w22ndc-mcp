@@ -42,6 +42,29 @@ async function ok(mcp,name,args) {
   return result.structuredContent;
 }
 
+test('WaveSpeedlink preserves part IDs, integer resources and map units',async()=>{
+  const {orderPacket}=await import('./speedlink.mjs');
+  const cases=[
+    [{type:'TAKE',pileId:7,partIds:['cpu-43']},8,[7,'cpu-43']],
+    [{type:'LOAD_ID',partIds:['cpu-1']},20,['cpu-1']],
+    [{type:'LOAD_RAW',metal:0,electronics:31},21,[0,31]],
+    [{type:'HANDOFF',targetUnitId:'u',partIds:['cpu-5']},22,['u','cpu-5']],
+    [{type:'PASS_RAW',targetUnitId:'u',metal:7,electronics:11},23,['u',7,11]],
+    [{type:'PATCH',targetUnitId:'u',points:4},24,['u',4]],
+    [{type:'PATCH',targetUnitId:'u'},24,['u']],
+    [{type:'SWAP_CPU',targetUnitId:'v'},25,['v']],
+    [{type:'FLARE'},26,[]],
+    [{type:'SERVICE',partIds:['d-8']},27,['d-8']],
+    [{type:'TOUCH',targetUnitId:'v'},28,['v']],
+    [{type:'RELEASE'},29,[]],
+    [{type:'SALVO',target:{x:22.71,y:8}},30,[2271,800]],
+    [{type:'PULSE'},31,[]],
+    [{type:'UNLOAD_RAW'},32,[]]
+  ];
+  for (const [command,code,data] of cases)
+    assert.deepEqual(orderPacket('unit',command),[32,2,'unit',code,data]);
+});
+
 test('discovery, credential isolation and errors through a real stdio client',async t => {
   const dir = await localFolder(t);
   const id = 'a4d3283a-91be-468e-8e43-de16097da78b';
@@ -62,7 +85,8 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,38);
+  assert.equal(tools.length,40);
+  for(const name of ['ffa_economy','cancel_workshop']) assert.ok(tools.some(t=>t.name===name));
   for (const role of ['play','watch','room']) {
     const result=await call(first,'join_room',{roomCode:'https://w22ndc.sknt.ru/mcp/'+role+'/ABCDEFGH'});
     assert.equal(result.structuredContent.error,'SERVER_MISMATCH');
@@ -375,6 +399,41 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.equal(view.arena.units.find(u=>u.id==='blue-collector').model.parts.filter(k=>k==='manipulator').length,2);
   assert.ok((await call(host,'camera_video',{gameId,debug:true,durationMs:250})).isError);
   assert.equal(view.arena.workshop.blueprints.LARGE.buildSeconds,60);
+  for (const channel of ['all','ws']) {
+    const {observations}=await ok(host,'observe_side',{gameId,channel,compact:true});
+    assert.equal(observations.length,2);
+    assert.equal(observations.filter(g=>g.view.arena.systems).length,1);
+    const ids=observations.flatMap(g=>g.drones.map(d=>d.unitId));
+    assert.equal(new Set(ids).size,ids.length);
+  }
+  const catalog=await ok(host,'ffa_economy');
+  assert.equal(Object.keys(catalog).length,39);
+  assert.ok(catalog.cpu.price.e>0 && catalog.bearing.unique);
+  assert.equal(view.arena.baseMaxHealth,1920);
+  assert.equal(view.arena.systems.shop.lines.length,1);
+  assert.equal(view.arena.systems.units['blue-scout'].flare,true);
+  assert.ok(!view.arena.systems.units['red-scout']);
+  const checkResult=async (tool,params,expected)=>{
+    const {orderId}=await ok(host,tool,{gameId,...params});
+    assert.ok(orderId>0);
+    const {outcome}=await ok(host,'get_order_outcome',{gameId,orderId});
+    assert.equal(outcome,expected);
+    return orderId;
+  };
+  const aircraft={unitId:'blue-scout',order:{type:'FLARE'}};
+  await checkResult('send_order',{...aircraft,transport:'ws'},'FLARE_ACTIVE');
+  await checkResult('send_order',aircraft,'NO_DECOY');
+  const self=await ok(host,'scan_locator',{gameId,unitId:'base'});
+  assert.equal(self.arena.systems.units['blue-scout'].flare,false);
+  const peer=await ok(guest,'scan_locator',{gameId,unitId:'base'});
+  assert.equal(peer.arena.systems.units['red-scout'].flare,true);
+  for (const transport of ['http','ws']) {
+    const orderId=await checkResult('workshop_action',{action:{type:'FABRICATE',partIds:['cpu']},transport},'UPGRADE_REQUIRED');
+    assert.ok((await call(host,'cancel_workshop',{gameId,orderId,transport})).isError);
+  }
+  assert.ok((await call(guest,'send_order',{gameId,...aircraft,transport:'ws'})).isError);
+  assert.ok((await call(host,'send_order',{gameId,unitId:'blue-collector',order:{type:'LOAD_RAW',metal:1.5,electronics:0}})).isError);
+  assert.ok((await call(host,'send_order',{gameId,unitId:'blue-collector',order:{type:'LOAD_RAW',metal:0,electronics:0}})).isError);
   await ok(guest,'disconnect_center',{gameId});
   assert.equal((await ok(host,'get_game',{gameId})).winner,'BLUE');
 });

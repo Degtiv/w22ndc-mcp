@@ -3,19 +3,24 @@ import { GameError } from './game.mjs';
 
 const reasons = ['UNKNOWN','UNAUTHORIZED','NO_LINK','NO_SPEEDLINK','UNIT_BUSY','CONTROL_REQUIRED','INVALID_INPUT','UNKNOWN_CODE','UNKNOWN_STREAM','LIMIT_REACHED','MISSION_ENDED'];
 const kinds = ['UNKNOWN','WALL','PILE','DRONE','TARGET','CENTER','WORKSHOP','TRAILER'];
-const orderCodes = {GO:1, TURN:2, FACE_PILE:3, INSPECT:7, TAKE:8, PUT_CARGO:9, PUT_GROUND:10, HITCH:11, DETACH:12, UNLOAD:13, FIRE:15, REPAIR:16, REARM:17, DROP_CARGO:18, DISASSEMBLE:19};
+const orderCodes = {GO:1, TURN:2, FACE_PILE:3, INSPECT:7, TAKE:8, PUT_CARGO:9, PUT_GROUND:10, HITCH:11, DETACH:12, UNLOAD:13, FIRE:15, REPAIR:16, REARM:17, DROP_CARGO:18, DISASSEMBLE:19,
+  LOAD_ID:20, LOAD_RAW:21, HANDOFF:22, PASS_RAW:23, PATCH:24, SWAP_CPU:25, FLARE:26, SERVICE:27, TOUCH:28, RELEASE:29, SALVO:30, PULSE:31, UNLOAD_RAW:32,
+  EXTEND:33, INSTALL_RECYCLER:34, RECYCLE:35, FABRICATE:36, ASSEMBLE:37};
 
-function orderPacket(unitId, order) {
+export function orderPacket(unitId, order) {
   let args = [];
-  if (order.type === 'GO') {
+  if (order.type === 'GO' || order.type === 'SALVO') {
     args = [order.target.x, order.target.y];
     if (order.target.z !== undefined) args.push(order.target.z);
     args = args.map(meters => Math.round(meters * 100));
   } else if (order.type === 'TURN') args = [Math.round(order.headingRadians * 1000)];
-  else if (order.pileId !== undefined) args = [order.pileId];
-  else if (order.type === 'FIRE' && order.targetUnitId) args = [order.targetUnitId];
-  else if (order.type === 'DROP_CARGO') args = order.partIds;
-  else if (order.type === 'REPAIR') args = [order.targetUnitId, ...order.partIds];
+  else if (order.pileId !== undefined) args = [order.pileId, ...(order.partIds || [])];
+  else {
+    if (order.targetUnitId !== undefined) args.push(order.targetUnitId);
+    if (order.partIds) args.push(...order.partIds);
+    if (order.metal !== undefined) args.push(order.metal,order.electronics);
+    if (order.points !== undefined) args.push(order.points);
+  }
   return [32, 2, unitId, orderCodes[order.type], args];
 }
 
@@ -54,9 +59,11 @@ export async function wave(game, operation, input, signal) {
     const send = packet => socket.send(JSON.stringify(packet));
     let rateRetries=0;
     function request() {
-      if (operation==='side') send([69,2]);
+      if (operation==='side') send(input.compact?[69,2,1]:[69,2]);
       if (operation === 'scan') send([67, 2, unitId]);
       if (operation === 'order') send(orderPacket(unitId, input.order));
+      if (operation === 'workshop') send(orderPacket('workshop', input.action));
+      if (operation === 'cancelWorkshop') send([32, 2, 'workshop', 38, [input.orderId]]);
       if (operation === 'cancel') send([33, 2, unitId]);
       if (operation === 'snapshot') send([3, 2, unitId, 0, input.mask, 1]);
       if (operation === 'move') send([3, 2, unitId, 1, 1, 20]);
@@ -90,7 +97,7 @@ export async function wave(game, operation, input, signal) {
         if (code === 127) return fail(reasons[args[0]] || 'WS_ERROR');
         if (code === 2 && id === 1) return request();
         if (code === 68 && id === 2 && operation === 'scan') return finish(resolve, scanResult(...args));
-        if (code === 34 && id === 2) return finish(resolve, operation === 'cancel' ? {cancelled:true} : {orderId:args[0]});
+        if (code === 34 && id === 2) return finish(resolve, operation === 'cancel' || operation === 'cancelWorkshop' ? {cancelled:true} : {orderId:args[0]});
         if (code === 34 && id === 3 && operation === 'fire') send([6, 4, stream]);
         if (code === 4 && id === 2) {
           stream = args[0];
