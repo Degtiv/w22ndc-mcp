@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { GameError } from './game.mjs';
 
 const reasons = ['UNKNOWN','UNAUTHORIZED','NO_LINK','NO_SPEEDLINK','UNIT_BUSY','CONTROL_REQUIRED','INVALID_INPUT','UNKNOWN_CODE','UNKNOWN_STREAM','LIMIT_REACHED','MISSION_ENDED'];
-const kinds = ['UNKNOWN','WALL','PILE','DRONE','TARGET','CENTER','WORKSHOP','TRAILER'];
+const kinds = ['UNKNOWN','WALL','PILE','DRONE','TARGET','CENTER','WORKSHOP','TRAILER','AIM'];
 const orderCodes = {GO:1, TURN:2, FACE_PILE:3, INSPECT:7, TAKE:8, PUT_CARGO:9, PUT_GROUND:10, HITCH:11, DETACH:12, UNLOAD:13, FIRE:15, REPAIR:16, REARM:17, DROP_CARGO:18, DISASSEMBLE:19,
   LOAD_ID:20, LOAD_RAW:21, HANDOFF:22, PASS_RAW:23, PATCH:24, SWAP_CPU:25, FLARE:26, SERVICE:27, TOUCH:28, RELEASE:29, SALVO:30, PULSE:31, UNLOAD_RAW:32,
   EXTEND:33, INSTALL_RECYCLER:34, RECYCLE:35, FABRICATE:36, ASSEMBLE:37};
@@ -14,12 +14,17 @@ export function orderPacket(unitId, order) {
     if (order.target.z !== undefined) args.push(order.target.z);
     args = args.map(meters => Math.round(meters * 100));
   } else if (order.type === 'TURN') args = [Math.round(order.headingRadians * 1000)];
+  else if (order.type === 'PATCH') {
+    args = [order.targetUnitId];
+    if (order.points !== undefined || order.partIds || order.targetPartId) args.push(order.points ?? null);
+    if (order.partIds || order.targetPartId) args.push(order.partIds?.[0] ?? null);
+    if (order.targetPartId) args.push(order.targetPartId);
+  }
   else if (order.pileId !== undefined) args = [order.pileId, ...(order.partIds || [])];
   else {
     if (order.targetUnitId !== undefined) args.push(order.targetUnitId);
     if (order.partIds) args.push(...order.partIds);
     if (order.metal !== undefined) args.push(order.metal,order.electronics);
-    if (order.points !== undefined) args.push(order.points);
   }
   return [32, 2, unitId, orderCodes[order.type], args];
 }

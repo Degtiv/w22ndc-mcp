@@ -52,6 +52,12 @@ test('WaveSpeedlink preserves part IDs, integer resources and map units',async()
     [{type:'PASS_RAW',targetUnitId:'u',metal:7,electronics:11},23,['u',7,11]],
     [{type:'PATCH',targetUnitId:'u',points:4},24,['u',4]],
     [{type:'PATCH',targetUnitId:'u'},24,['u']],
+    [{type:'PATCH',targetUnitId:'u',targetPartId:'motor'},24,['u',null,null,'motor']],
+    [{type:'PATCH',targetUnitId:'u',targetPartId:'cpu',points:4,partIds:['spare']},24,['u',4,'spare','cpu']],
+    [{type:'PATCH',targetUnitId:'u',partIds:['a']},24,['u',null,'a']],
+    [{type:'PATCH',targetUnitId:'u',partIds:['a'],points:7},24,['u',7,'a']],
+    [{type:'FIRE',targetUnitId:'u',partIds:['a']},15,['u','a']],
+    [{type:'REARM',partIds:['m']},17,['m']],
     [{type:'SWAP_CPU',targetUnitId:'v'},25,['v']],
     [{type:'FLARE'},26,[]],
     [{type:'SERVICE',partIds:['d-8']},27,['d-8']],
@@ -407,7 +413,7 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
     assert.equal(new Set(ids).size,ids.length);
   }
   const catalog=await ok(host,'ffa_economy');
-  assert.equal(Object.keys(catalog).length,39);
+  assert.equal(Object.keys(catalog).length,41);
   assert.ok(catalog.cpu.price.e>0 && catalog.bearing.unique);
   assert.equal(view.arena.baseMaxHealth,1920);
   assert.equal(view.arena.systems.shop.lines.length,1);
