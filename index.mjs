@@ -59,7 +59,8 @@ const order = z.discriminatedUnion('type', [
   z.strictObject({type:z.literal('TURN'), headingRadians:z.number()}),
   z.strictObject({type:z.literal('FACE_PILE'), pileId:pile.optional()}),
   z.strictObject({type:z.literal('INSPECT'), pileId:pile}),
-  z.strictObject({type:z.literal('TAKE'), pileId:pile, partIds:onePart.optional()}),
+  z.strictObject({type:z.literal('TAKE'), pileId:pile.optional(), partIds:onePart.optional()})
+    .refine(o => o.pileId != null || /^unit:.{1,59}$/u.test(o.partIds?.[0] ?? '')),
   ...['LOAD_ID','DROP_CARGO'].map(type => z.strictObject({type:z.literal(type),partIds:onePart})),
   ...['DISASSEMBLE','PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','UNLOAD_RAW','FLARE','RELEASE','PULSE']
     .map(type => z.strictObject({type:z.literal(type)})),
@@ -70,10 +71,13 @@ const order = z.discriminatedUnion('type', [
   z.strictObject({type:z.literal('HANDOFF'),targetUnitId:unit,partIds:onePart}),
   z.strictObject({type:z.literal('PASS_RAW'),targetUnitId:unit,metal:material,electronics:material}),
   z.strictObject({type:z.literal('PATCH'),targetUnitId:unit,targetPartId:partId.optional(),partIds:onePart.optional(),points:z.number().int().positive().max(1_000_000).optional()}),
-  ...['TOUCH','SWAP_CPU'].map(type=>z.strictObject({type:z.literal(type),targetUnitId:unit})),
+  z.strictObject({type:z.literal('REFIT'),targetUnitId:unit,targetPartId:partId.optional(),partIds:onePart.optional()})
+    .refine(v=>v.targetPartId !== undefined || v.partIds !== undefined,'Укажите снимаемую деталь, запчасть или обе.'),
+  ...['TOUCH','SWAP_CPU','BOARD_SWAP'].map(type=>z.strictObject({type:z.literal(type),targetUnitId:unit})),
   z.strictObject({type:z.literal('SERVICE'),partIds:onePart.optional()}),
   z.strictObject({type:z.literal('SALVO'),target:z.strictObject({x:z.number(),y:z.number()})})
-]).refine(o=>o.metal===undefined||o.metal+o.electronics>0,'Нужен хотя бы один компонент.');
+]).refine(o=>o.metal===undefined||o.metal+o.electronics>0,'Нужен хотя бы один компонент.')
+  .transform(o => o.type === 'TAKE' && o.pileId == null ? {type:o.type, targetUnitId:o.partIds[0]} : o);
 function register(name, description, fields, run, readOnly = false) {
   mcp.registerTool(name, {description, inputSchema:z.strictObject(fields), annotations:{readOnlyHint:readOnly}}, async (args, {signal}) => {
     try {
@@ -184,7 +188,7 @@ register('report_locator','Просканировать видимые кучи 
 register('get_order_outcome','Прочитать сохранённый итог приказа по номеру и pileId, если приказ создал или изменил кучу. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
-register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В FFA для TAKE можно указать один осмотренный ID. LOAD_RAW и PASS_RAW требуют metal и electronics. PATCH выполняет дрон с мультитулом. В targetPartId можно выбрать установленный узел для ремонта. При нулевом состоянии нужен донор того же вида с ненулевой прочностью. Необязательный partIds из одного ID выбирает донора для PATCH, видимый узел для FIRE с точным модулем или магазин для REARM. FLARE, RELEASE, SALVO и TOUCH срабатывают без ожидания очереди. Высота полёта ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
+register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В FFA для TAKE можно указать один осмотренный ID. LOAD_RAW и PASS_RAW требуют metal и electronics. REFIT на соседней собственной машине выполняет мультитул. targetPartId снимает деталь, partIds с одним ID устанавливает запчасть из груза мастера, вместе они задают замену. Заряд по ID виден в arena.systems.batteries. PATCH выполняет дрон с мультитулом. В targetPartId можно выбрать установленный узел для ремонта. При нулевом состоянии нужен донор того же вида с ненулевой прочностью. Необязательный partIds из одного ID выбирает донора для PATCH, видимый узел для FIRE с точным модулем или магазин для REARM. FLARE, RELEASE, SALVO и TOUCH срабатывают без ожидания очереди. SWAP_CPU требует держаться рядом с целью. BOARD_SWAP при контакте закрепляет паука на крыше, замена занимает на 0,6 с дольше. Оба приказа принимают targetUnitId наземного противника. Высота z отсчитывается от нулевой отметки карты и ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
   (a,s) => {
     if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
     return wave(game,'order',a,s);
@@ -194,7 +198,7 @@ register('cancel_orders','Отменить активный и ожидающи�
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
 });
-register('ffa_economy','Цены 41 вида деталей FFA. price.m и price.e задают стоимость в металле и электронике. cut и make указаны в тиках по 1/60 с. Для unique нужен сохранённый оригинал того же вида. Фактический возврат каждой детали смотрите в arena.workshop.stock[].recovery.',{},
+register('ffa_economy','Цены 42 видов деталей FFA. price.m и price.e задают стоимость в металле и электронике. cut и make указаны в тиках по 1/60 с. Для unique нужен сохранённый оригинал того же вида. Фактический возврат каждой детали смотрите в arena.workshop.stock[].recovery.',{},
   (_,s)=>game.request('public/ffa/economy','GET',undefined,undefined,s),true);
 const workshopChannel=z.enum(['http','ws']).default('http').describe('В FFA для ASSEMBLE и новых действий доступны оба канала. В кампании и для ASSEMBLE_COLLECTOR используйте http.');
 register('workshop_action','В цехе ASSEMBLE резервирует конкретные ID. В FFA передайте семь ID для EXTEND или INSTALL_RECYCLER. RECYCLE принимает один ID, FABRICATE один ключ из ffa_economy. Запрашивайте итог по orderId. В arena.systems.shop видны параллельные линии, запасы и переработка. При занятом выходе готовая сборка ждёт. Освободите workshop.blocking или отмените резерв.',

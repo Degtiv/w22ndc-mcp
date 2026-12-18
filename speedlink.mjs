@@ -5,7 +5,7 @@ const reasons = ['UNKNOWN','UNAUTHORIZED','NO_LINK','NO_SPEEDLINK','UNIT_BUSY','
 const kinds = ['UNKNOWN','WALL','PILE','DRONE','TARGET','CENTER','WORKSHOP','TRAILER','AIM'];
 const orderCodes = {GO:1, TURN:2, FACE_PILE:3, INSPECT:7, TAKE:8, PUT_CARGO:9, PUT_GROUND:10, HITCH:11, DETACH:12, UNLOAD:13, FIRE:15, REPAIR:16, REARM:17, DROP_CARGO:18, DISASSEMBLE:19,
   LOAD_ID:20, LOAD_RAW:21, HANDOFF:22, PASS_RAW:23, PATCH:24, SWAP_CPU:25, FLARE:26, SERVICE:27, TOUCH:28, RELEASE:29, SALVO:30, PULSE:31, UNLOAD_RAW:32,
-  EXTEND:33, INSTALL_RECYCLER:34, RECYCLE:35, FABRICATE:36, ASSEMBLE:37};
+  EXTEND:33, INSTALL_RECYCLER:34, RECYCLE:35, FABRICATE:36, ASSEMBLE:37, REFIT:39, BOARD_SWAP:40};
 
 export function orderPacket(unitId, order) {
   let args = [];
@@ -14,6 +14,7 @@ export function orderPacket(unitId, order) {
     if (order.target.z !== undefined) args.push(order.target.z);
     args = args.map(meters => Math.round(meters * 100));
   } else if (order.type === 'TURN') args = [Math.round(order.headingRadians * 1000)];
+  else if (order.type === 'REFIT') args = [order.targetUnitId, order.targetPartId ?? null, order.partIds?.[0] ?? null];
   else if (order.type === 'PATCH') {
     args = [order.targetUnitId];
     if (order.points !== undefined || order.partIds || order.targetPartId) args.push(order.points ?? null);

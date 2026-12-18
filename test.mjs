@@ -46,6 +46,7 @@ test('WaveSpeedlink preserves part IDs, integer resources and map units',async()
   const {orderPacket}=await import('./speedlink.mjs');
   const cases=[
     [{type:'TAKE',pileId:7,partIds:['cpu-43']},8,[7,'cpu-43']],
+    [{type:'TAKE',targetUnitId:'unit:u'},8,['unit:u']],
     [{type:'LOAD_ID',partIds:['cpu-1']},20,['cpu-1']],
     [{type:'LOAD_RAW',metal:0,electronics:31},21,[0,31]],
     [{type:'HANDOFF',targetUnitId:'u',partIds:['cpu-5']},22,['u','cpu-5']],
@@ -58,7 +59,11 @@ test('WaveSpeedlink preserves part IDs, integer resources and map units',async()
     [{type:'PATCH',targetUnitId:'u',partIds:['a'],points:7},24,['u',7,'a']],
     [{type:'FIRE',targetUnitId:'u',partIds:['a']},15,['u','a']],
     [{type:'REARM',partIds:['m']},17,['m']],
+    [{type:'REFIT',targetUnitId:'u',targetPartId:'old',partIds:['fresh']},39,['u','old','fresh']],
+    [{type:'REFIT',targetUnitId:'u',partIds:['fresh']},39,['u',null,'fresh']],
+    [{type:'REFIT',targetUnitId:'u',targetPartId:'old'},39,['u','old',null]],
     [{type:'SWAP_CPU',targetUnitId:'v'},25,['v']],
+    [{type:'BOARD_SWAP',targetUnitId:'v'},40,['v']],
     [{type:'FLARE'},26,[]],
     [{type:'SERVICE',partIds:['d-8']},27,['d-8']],
     [{type:'TOUCH',targetUnitId:'v'},28,['v']],
@@ -400,7 +405,7 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.ok((await ok(host,'start_match',{gameId})).started);
   assert.deepEqual((await ok(host,'list_locators',{gameId})).locators,['blue-scout','base']);
   const view=await ok(host,'scan_locator',{gameId,unitId:'blue-scout'});
-  assert.equal(view.arena.mapWidth,384);
+  assert.equal(view.arena.mapWidth,768);
   assert.equal(view.arena.units.length,2);
   assert.equal(view.arena.units.find(u=>u.id==='blue-collector').model.parts.filter(k=>k==='manipulator').length,2);
   assert.ok((await call(host,'camera_video',{gameId,debug:true,durationMs:250})).isError);
@@ -413,9 +418,27 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
     assert.equal(new Set(ids).size,ids.length);
   }
   const catalog=await ok(host,'ffa_economy');
-  assert.equal(Object.keys(catalog).length,41);
+  assert.equal(Object.keys(catalog).length,42);
   assert.ok(catalog.cpu.price.e>0 && catalog.bearing.unique);
+  assert.equal(catalog['plate-light'].price.m,1486);
+  assert.ok(view.arena.piles.length && view.arena.piles.every(p=>Number.isFinite(p.groundMeters)));
+  assert.ok(view.arena.piles.some(p=>p.zone==='local' && p.groundMeters===8));
   assert.equal(view.arena.baseMaxHealth,1920);
+  const cells=Object.values(view.arena.systems.batteries);
+  assert.ok(cells.length>=5);
+  assert.ok(cells.every(c=>c.capacityWh>0 && c.chargeWh<=c.capacityWh && typeof c.charging==='boolean'));
+  for(const transport of ['http','ws']){
+    const unitId='blue-collector', targetUnitId='blue-scout';
+    // The starter has arms but no tool. A legal intent is checked against the actual unit.
+    const rejected=await call(host,'send_order',{gameId,unitId,transport,
+      order:{type:'REFIT',targetUnitId,targetPartId:'empty',partIds:['spare']}});
+    assert.ok(rejected.isError);
+    const jump=await call(host,'send_order',{gameId,unitId,transport,
+      order:{type:'BOARD_SWAP',targetUnitId:'unit:red-collector'}});
+    assert.ok(jump.isError);
+  }
+  assert.ok((await call(host,'send_order',{gameId,unitId:'blue-collector',
+    order:{type:'REFIT',targetUnitId:'blue-scout'}})).isError);
   assert.equal(view.arena.systems.shop.lines.length,1);
   assert.equal(view.arena.systems.units['blue-scout'].flare,true);
   assert.ok(!view.arena.systems.units['red-scout']);
