@@ -60,7 +60,7 @@ export async function wave(game, operation, input, signal) {
       callback(result);
     }
     function fail(code) {
-      finish(reject, new GameError(code, 'WaveSpeedlink: ' + code + '. Проверьте свежую телеметрию перед повтором.'));
+      finish(reject, new GameError(code, 'WebSocket: ' + code + '. Проверьте свежую телеметрию перед повтором.'));
     }
     const send = packet => socket.send(JSON.stringify(packet));
     let rateRetries=0;

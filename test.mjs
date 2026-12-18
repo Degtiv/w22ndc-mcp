@@ -42,7 +42,7 @@ async function ok(mcp,name,args) {
   return result.structuredContent;
 }
 
-test('WaveSpeedlink preserves part IDs, integer resources and map units',async()=>{
+test('WebSocket preserves part IDs, integer resources and map units',async()=>{
   const {orderPacket}=await import('./speedlink.mjs');
   const cases=[
     [{type:'TAKE',pileId:7,partIds:['cpu-43']},8,[7,'cpu-43']],
@@ -267,7 +267,7 @@ test('create and join an artifact match with separate team credentials', {skip:!
   assert.equal((await ok(red,'get_game',{gameId})).phase,'FAILED');
 });
 
-test('shared side observes the same sensors, with independent HTTP and WaveSpeedlink command budgets', {skip:!process.env.W22_TEST_SERVER}, async t => {
+test('shared side observes the same sensors, with independent HTTP and WebSocket command budgets', {skip:!process.env.W22_TEST_SERVER}, async t => {
   const origin=process.env.W22_TEST_SERVER;
   const request=(method,path,cred,body)=>fetch(origin+'/api/v2'+path,{method,headers:{'Content-Type':'application/json',
     ...(cred?{'X-Game-Id':cred.gameId,Authorization:'Bearer '+cred.token}:{})},body:body&&JSON.stringify(body)});
@@ -300,7 +300,7 @@ test('shared side observes the same sensors, with independent HTTP and WaveSpeed
     socket.onmessage=e=>{const p=JSON.parse(e.data);const index=listeners.findIndex(l=>l.match(p));if(index<0)packets.push(p);else listeners.splice(index,1)[0].done(p);};
     const receive=match=>new Promise((resolve,reject)=>{
       const i=packets.findIndex(match);if(i>=0)return resolve(packets.splice(i,1)[0]);
-      const timer=setTimeout(()=>reject(Error('missing WaveSpeedlink frame')),4000);
+      const timer=setTimeout(()=>reject(Error('missing WebSocket frame')),4000);
       listeners.push({match,done:p=>{clearTimeout(timer);resolve(p);}});
     });
     t.after(()=>socket.close());

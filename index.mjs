@@ -46,7 +46,7 @@ const id = z.uuid().describe('UUID игры из create_game или от игр�
 const unit = z.string().min(1).max(64).describe('Адрес локатора из list_locators или идентификатор дрона из наблюдения локатора.');
 const missions = ['recon','assembly','training-range','wave-speedlink','part-condition','camera-training','recovery'];
 const mission = z.enum(missions);
-const channel = z.enum(['http','ws']).default('http').describe('ws требует работающий WaveSpeedlink у адресата.');
+const channel = z.enum(['http','ws']).default('http').describe('Для WebSocket выберите ws. У дрона должен работать модуль связи.');
 const drone = {gameId:id, unitId:unit};
 const pile = z.number().int().positive();
 const partIds = z.array(z.string().trim().min(1).max(96)).min(1).max(32);
@@ -163,7 +163,7 @@ register('next_mission','Запросить переход после побед
     return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
-register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. С первой миссии работает WaveSpeedlink. all получает снимок, ws ждёт следующий кадр. Прямая связь с центром или другим локатором возможна в пределах любого из двух радиусов. У кучи видна верхняя деталь top, после сканирования — contents. Радиус обзора летающего локатора растёт с высотой. В FFA compact=true передаёт состав, склад и systems в одной группе на кадр. Объединяйте piles и drones по ID. Доступно наблюдателю.',
+register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. WebSocket доступен с первой миссии. all получает снимок, ws ждёт следующий кадр. Прямая связь с центром или другим локатором возможна в пределах любого из двух радиусов. У кучи видна верхняя деталь top, после сканирования — contents. Радиус обзора летающего локатора растёт с высотой. В FFA compact=true передаёт состав, склад и systems в одной группе на кадр. Объединяйте piles и drones по ID. Доступно наблюдателю.',
   {gameId:id,channel:z.enum(['all','ws']).default('all'),compact:z.boolean().default(false)},
   ({gameId,channel,compact},s)=>channel==='ws'?wave(game,'side',{gameId,compact},s):
       game.player(gameId,'/locators/observations'+(compact?'?compact=true':''),'GET',undefined,s),true);
@@ -221,14 +221,14 @@ register('cancel_workshop','Отменить одну активную или о
     await game.player(a.gameId,'/workshop/actions/'+a.orderId,'DELETE',undefined,s);
     return {cancelled:true};
   });
-register('speedlink_snapshot','Один полный снимок доступных групп WaveSpeedlink, без захвата управления. Строки протокола содержат сантиметры.',{
+register('speedlink_snapshot','Один полный снимок доступных групп по WebSocket без захвата управления. Строки протокола содержат сантиметры.',{
   ...drone, mask:z.number().int().min(1).max(127).default(71)
 }, (a,s) => wave(game,'snapshot',a,s), true);
 const axis = z.number().int().min(-100).max(100);
-register('speedlink_move','Передавать вектор движения по WaveSpeedlink с частотой 20 Гц заданное время, отправить нулевой ввод и освободить канал.',{
+register('speedlink_move','Передавать вектор движения по WebSocket с частотой 20 Гц заданное время, отправить нулевой ввод и освободить канал.',{
   ...drone, x:axis, y:axis, climb:axis.default(0), durationMs:z.number().int().min(50).max(2000)
 }, (a,s) => wave(game,'move',a,s));
-register('speedlink_fire','Отправить непосредственное действие учебного выстрела на «Полигоне». Требует свободный канал боевого дрона с WaveSpeedlink.',drone,
+register('speedlink_fire','Отправить непосредственное действие учебного выстрела на «Полигоне». Нужны исправный модуль связи и свободный канал управления боевым дроном.',drone,
   (a,s) => wave(game,'fire',a,s));
 register('camera_aim','Повернуть камеры «Связного» или DEBUG_SCOUT в отладочном FFA. Абсолютные мировые углы в градусах. Положительный pitch поднимает взгляд.',{
   gameId:id, yawDegrees:z.number().min(-180).max(180), pitchDegrees:z.number().min(-80).max(80)
