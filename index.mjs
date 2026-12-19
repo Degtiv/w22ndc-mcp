@@ -54,7 +54,8 @@ const target = z.strictObject({x:z.number(), y:z.number(), z:z.number().min(0).m
 const material=z.number().int().min(0).max(1_000_000);
 const partId=z.string().trim().min(1).max(96);
 const onePart=z.array(partId).length(1);
-const order = z.discriminatedUnion('type', [
+// Two strict REARM shapes keep target-only packets from becoming self-reloads on the wire.
+const order = z.xor([
   z.strictObject({type:z.literal('GO'), target}),
   z.strictObject({type:z.literal('TURN'), headingRadians:z.number()}),
   z.strictObject({type:z.literal('FACE_PILE'), pileId:pile.optional()}),
@@ -64,7 +65,10 @@ const order = z.discriminatedUnion('type', [
   ...['LOAD_ID','DROP_CARGO'].map(type => z.strictObject({type:z.literal(type),partIds:onePart})),
   ...['DISASSEMBLE','PUT_CARGO','PUT_GROUND','HITCH','DETACH','UNLOAD','UNLOAD_RAW','FLARE','RELEASE','PULSE']
     .map(type => z.strictObject({type:z.literal(type)})),
-  z.strictObject({type:z.literal('REARM'), partIds:onePart.optional()}),
+  z.strictObject({type:z.literal('REARM'), partIds:onePart.optional()})
+    .describe('Собственное оружие. Без ID используется склад.'),
+  z.strictObject({type:z.literal('REARM'),targetUnitId:unit.trim().min(1),partIds:onePart})
+    .describe('Снабженцу с манипулятором. Укажите остановившегося союзника с пустым или сломанным магазином и один запасной из груза снабженца.'),
   z.strictObject({type:z.literal('FIRE'), targetUnitId:unit.optional(),partIds:onePart.optional()}),
   z.strictObject({type:z.literal('REPAIR'), targetUnitId:unit, partIds:partIds.max(2)}),
   z.strictObject({type:z.literal('LOAD_RAW'),metal:material,electronics:material}),
@@ -191,7 +195,7 @@ register('report_locator','Просканировать видимые кучи 
 register('get_order_outcome','Прочитать сохранённый итог приказа по номеру и pileId, если приказ создал или изменил кучу. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
-register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В FFA для TAKE можно указать один осмотренный ID. LOAD_RAW и PASS_RAW требуют metal и electronics. REFIT на соседней собственной машине выполняет мультитул. targetPartId снимает деталь, partIds с одним ID устанавливает запчасть из груза мастера, вместе они задают замену. Заряд по ID виден в arena.systems.batteries. PATCH выполняет дрон с мультитулом. В targetPartId можно выбрать установленный узел для ремонта. При нулевом состоянии нужен донор того же вида с ненулевой прочностью. Необязательный partIds из одного ID выбирает донора для PATCH, видимый узел для FIRE с точным модулем или магазин для REARM. FLARE, RELEASE, SALVO и TOUCH срабатывают без ожидания очереди. SWAP_CPU требует держаться рядом с целью. BOARD_SWAP при контакте закрепляет паука на крыше, замена занимает на 0,6 с дольше. Оба приказа принимают targetUnitId наземного противника. Высота z отсчитывается от нулевой отметки карты и ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
+register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В FFA для TAKE можно указать один осмотренный ID. LOAD_RAW и PASS_RAW требуют metal и electronics. REFIT на соседней собственной машине выполняет мультитул. targetPartId снимает деталь, partIds с одним ID устанавливает запчасть из груза мастера, вместе они задают замену. Заряд по ID виден в arena.systems.batteries. PATCH выполняет дрон с мультитулом. В targetPartId можно выбрать установленный узел для ремонта. При нулевом состоянии нужен донор того же вида с ненулевой прочностью. Один ID в partIds выбирает донора для PATCH, видимый узел для точного FIRE или собственный магазин для REARM. Чтобы сменить пустой или сломанный магазин союзника, отдайте REARM снабженцу с манипулятором. Укажите targetUnitId союзника и обязательно partIds с одним ID магазина из груза снабженца. Сохраняйте контакт на земле 8 с до REARMED. HANDOFF только передаёт груз. FLARE, RELEASE, SALVO и TOUCH срабатывают без ожидания очереди. SWAP_CPU требует держаться рядом с целью. BOARD_SWAP при контакте закрепляет паука на крыше, замена занимает на 0,6 с дольше. Оба приказа принимают targetUnitId наземного противника. Высота z отсчитывается от нулевой отметки карты и ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
   (a,s) => {
     if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
     return wave(game,'order',a,s);

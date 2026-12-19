@@ -62,7 +62,9 @@ test('WebSocket preserves part IDs, integer resources and map units',async()=>{
     [{type:'PATCH',targetUnitId:'u',partIds:['a']},24,['u',null,'a']],
     [{type:'PATCH',targetUnitId:'u',partIds:['a'],points:7},24,['u',7,'a']],
     [{type:'FIRE',targetUnitId:'u',partIds:['a']},15,['u','a']],
+    [{type:'REARM'},17,[]],
     [{type:'REARM',partIds:['m']},17,['m']],
+    [{type:'REARM',targetUnitId:'u',partIds:['m']},17,['u','m']],
     [{type:'REFIT',targetUnitId:'u',targetPartId:'old',partIds:['fresh']},39,['u','old','fresh']],
     [{type:'REFIT',targetUnitId:'u',partIds:['fresh']},39,['u',null,'fresh']],
     [{type:'REFIT',targetUnitId:'u',targetPartId:'old'},39,['u','old',null]],
@@ -101,6 +103,9 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
   assert.equal(tools.length,40);
+  const variants=tools.find(t=>t.name==='send_order').inputSchema.properties.order.oneOf;
+  assert.deepEqual(variants.filter(v=>v.properties.type.const==='REARM').map(v=>v.required),
+    [['type'],['type','targetUnitId','partIds']]);
   for(const name of ['ffa_economy','cancel_workshop']) assert.ok(tools.some(t=>t.name===name));
   for (const role of ['play','watch','room']) {
     const result=await call(first,'join_room',{roomCode:'https://w22ndc.sknt.ru/mcp/'+role+'/ABCDEFGH'});
@@ -493,6 +498,17 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
     assert.equal(outcome,expected);
     return orderId;
   };
+  for (const transport of ['http','ws']) {
+    const unitId='blue-collector';
+    await checkResult('send_order',{unitId,transport,
+      order:{type:'REARM',targetUnitId:'no-such-unit',partIds:['mag']}},'TARGET_LOST');
+    for (const partIds of [undefined, [], ['a','b']]) {
+      const bad=await call(host,'send_order',{gameId,unitId,transport,
+        order:{type:'REARM',targetUnitId:'blue-scout',partIds}});
+      assert.ok(bad.isError);
+      assert.equal(bad.structuredContent?.status,undefined);
+    }
+  }
   const aircraft={unitId:'blue-scout',order:{type:'FLARE'}};
   await checkResult('send_order',{...aircraft,transport:'ws'},'FLARE_ACTIVE');
   await checkResult('send_order',aircraft,'NO_DECOY');
