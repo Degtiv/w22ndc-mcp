@@ -40,7 +40,7 @@ const mcp = new McpServer({
   websiteUrl:publicOrigin + '/mcp/',
   icons:[{src:publicOrigin + '/assets/chassis-mark.png', mimeType:'image/png', sizes:['192x192']}]
 }, {
-  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты сразу покажите человеку invitation.code для веб-клиента и приложите возвращённое PNG-изображение QR для Android. Укажите роль из invitation.role и передайте invitation.url, если есть. для отдельного сервера сообщите invitation.server.'
+  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты покажите человеку invitation.code, invitation.role и invitation.url, если есть. Для отдельного сервера сообщите invitation.server. Только по просьбе пользователя передайте includeQr=true и приложите полученный PNG. Для существующей комнаты используйте room_invitation с нужной ролью.'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
 const unit = z.string().min(1).max(64).describe('Адрес локатора из list_locators или идентификатор дрона из наблюдения локатора.');
@@ -94,12 +94,14 @@ function register(name, description, fields, run, readOnly = false) {
     }
   });
 }
-async function invite(room, role) {
+const includeQr = z.boolean().default(false).describe('Приложить PNG с QR-кодом только по явной просьбе пользователя.');
+async function invite(room, role, includeQr) {
   const code = role === 'OBSERVER' ? room.observationCode : role === 'CONTROL' ? room.controlCode : room.roomCode;
   if (!/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/.test(code ?? '')) return room;
   const path = {OBSERVER:'watch', CONTROL:'play', ROOM:'room', OPPONENT:'room'}[role];
   const url = game.origin === publicOrigin ? publicOrigin + '/mcp/' + path + '/' + code : undefined;
   const invitation = {code, role, server:game.origin, ...(url ? {url} : {})};
+  if (!includeQr) return {...room, invitation};
   try {
     const png = await QRCode.toBuffer(url ?? code, {width:320, margin:4, errorCorrectionLevel:'M'});
     return {...room, invitation, png};
@@ -115,18 +117,19 @@ register('setup_room','В комнате с lobby каждый управляю�
   {gameId:id,roomName:lobbyNames.roomName,ready:z.boolean().optional(),position:z.number().int().min(0).max(4).optional()},
   async ({gameId,...action},s)=>{await game.player(gameId,'/rooms/setup','POST',action,s);return {updated:true};});
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
-register('create_game','Создать учебную игру. С roomName начнётся ожидание готовности, без него миссия запустится сразу. Возвращает код и PNG QR для наблюдателя. Сразу покажите их человеку, чтобы он мог смотреть игру.',{mission,...lobbyNames}, async ({mission,...names},s) => invite(await game.create(mission,s,names),'OBSERVER'));
-register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). С roomName нужны готовность и ручной старт. debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Сразу покажите игроку код своей стороны и PNG QR. Для входа на свободное место используйте room_invitation с ROOM.',
-  {...lobbyNames,mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),debug:z.boolean().optional()},
-  async ({mode,publicRoom,debug,...names},s)=>invite(await game.createMatch(mode,publicRoom,debug,s,names),'CONTROL'));
-register('room_invitation','Показать 8-символьный код и PNG QR. CONTROL присоединяет к вашей стороне, OBSERVER открывает её обзор, ROOM даёт вход на свободное место в комнате. Наблюдателю доступен только OBSERVER.',
-  {gameId:id,role:z.enum(['CONTROL','OBSERVER','ROOM','OPPONENT'])},async ({gameId,role},s)=>{
+register('create_game','Создать учебную игру. С roomName начнётся ожидание готовности, без него миссия запустится сразу. Покажите человеку код наблюдателя.',
+  {mission,...lobbyNames,includeQr}, async ({mission,includeQr,...names},s) => invite(await game.create(mission,s,names),'OBSERVER',includeQr));
+register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). С roomName нужны готовность и ручной старт. debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Покажите игроку код своей стороны. Для входа на свободное место используйте room_invitation с ROOM.',
+  {...lobbyNames,mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),debug:z.boolean().optional(),includeQr},
+  async ({mode,publicRoom,debug,includeQr,...names},s)=>invite(await game.createMatch(mode,publicRoom,debug,s,names),'CONTROL',includeQr));
+register('room_invitation','Показать 8-символьный код приглашения. CONTROL присоединяет к вашей стороне, OBSERVER открывает её обзор, ROOM даёт вход на свободное место в комнате. Наблюдателю доступен только OBSERVER.',
+  {gameId:id,role:z.enum(['CONTROL','OBSERVER','ROOM','OPPONENT']),includeQr},async ({gameId,role,includeQr},s)=>{
     const {invitations,slots,preview}=await game.player(gameId,'/rooms/slots','GET',undefined,s);
     if ((role==='ROOM'||role==='OPPONENT') && (!preview || !slots.some(slot=>!slot.occupied))) throw new GameError('INVITATION_UNAVAILABLE','В комнате нет свободного места.');
     const field={CONTROL:'controlCode',OBSERVER:'observationCode',ROOM:'roomCode',OPPONENT:'roomCode'}[role];
     const code=invitations?.[field];
     if (!code) throw new GameError('INVITATION_UNAVAILABLE','Для этой роли приглашение недоступно.');
-    return invite({gameId,[field]:code},role);
+    return invite({gameId,[field]:code},role,includeQr);
   },true);
 register('latest_photo','Посмотреть последний сделанный стороной снимок. Новый снимок не создаётся.',{gameId:id},async ({gameId},s)=>{
   const photo=await game.player(gameId,'/camera/photo','GET',undefined,s,'image/jpeg');

@@ -28,12 +28,16 @@ async function client(t, server, dir, credentials) {
   return mcp;
 }
 const call = (mcp,name,args={}) => mcp.callTool({name,arguments:args});
-function checkInvitation(result, server, code, role) {
+function checkInvitation(result, server, code, role, expectQr = false) {
   const {invitation} = result.structuredContent;
   assert.deepEqual(invitation, {code, role, server, ...(server === 'https://w22ndc.sknt.ru' ?
     {url:server + '/mcp/' + {OBSERVER:'watch',CONTROL:'play',ROOM:'room',OPPONENT:'room'}[role] + '/' + code} : {})});
   assert.equal(result.structuredContent.token, undefined);
-  const png = Buffer.from(result.content.find(item => item.mimeType === 'image/png').data, 'base64');
+  assert.deepEqual(result.content.map(item => item.type), expectQr ? ['text','image'] : ['text']);
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  if (!expectQr) return;
+  assert.equal(result.content[1].mimeType, 'image/png');
+  const png = Buffer.from(result.content[1].data, 'base64');
   assert.equal(png.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
 }
 async function ok(mcp,name,args) {
@@ -126,6 +130,44 @@ test('discovery, credential isolation and errors through a real stdio client',as
   assert.equal(paths.length,before);
   await writeFile(file,'\uFEFF' + JSON.stringify({server:origin,gameId:id,token:secret}));
   assert.equal((await ok(imported,'get_game',{gameId:id})).phase,'RUNNING');
+});
+
+test('invitation PNG requires an explicit includeQr per call', async t => {
+  const gameId = crypto.randomUUID();
+  const invitations = {observationCode:'ABCDEFGH',controlCode:'JKLMNPQR',roomCode:'STUVWXYZ'};
+  const requests = [];
+  const server = createServer(async (req,res) => {
+    res.setHeader('content-type','application/json');
+    if (req.url === '/api/v2/games') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      requests.push(JSON.parse(body));
+      return res.end(JSON.stringify({gameId,token:'fixture-token',...invitations}));
+    }
+    if (req.url === '/api/v2/rooms/slots')
+      return res.end(JSON.stringify({invitations,slots:[{occupied:false}],preview:true}));
+    res.writeHead(404).end('{}');
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const mcp = await client(t,origin,await localFolder(t));
+  const {tools} = await mcp.listTools();
+  for (const [name,args,code,role] of [
+    ['create_game',{mission:'recon'},invitations.observationCode,'OBSERVER'],
+    ['create_match',{},invitations.controlCode,'CONTROL'],
+    ['room_invitation',{gameId,role:'ROOM'},invitations.roomCode,'ROOM']
+  ]) {
+    const schema = tools.find(tool => tool.name === name).inputSchema;
+    assert.equal(schema.properties.includeQr.default,false);
+    for (const options of [{},{includeQr:true},{includeQr:false}]) {
+      const result = await call(mcp,name,{...args,...options});
+      checkInvitation(result,origin,code,role,options.includeQr);
+    }
+    assert.ok((await call(mcp,name,{...args,includeQr:'true'})).isError);
+  }
+  assert.equal(requests.length,6);
+  assert.ok(requests.every(body => !('includeQr' in body)));
 });
 
 test('released artifact against an isolated W22NDC game', {skip:!process.env.W22_TEST_SERVER}, async t => {
@@ -327,6 +369,8 @@ test('campaign player transfers the only seat and keeps the map', {skip:!process
   assert.ok(!created.isError);
   const {gameId,roomCode,observationCode} = created.structuredContent;
   checkInvitation(created, server, observationCode, 'OBSERVER');
+  const withQr = await call(host,'room_invitation',{gameId,role:'OBSERVER',includeQr:true});
+  checkInvitation(withQr, server, observationCode, 'OBSERVER', true);
   assert.equal((await call(pilot,'join_room',{roomCode})).structuredContent.status,409);
   const observer = await client(t,server,await localFolder(t));
   assert.equal((await ok(observer,'join_room',{roomCode:observationCode})).role,'OBSERVER');
